@@ -21,22 +21,30 @@ import com.shrey.downloader.domain.model.ChannelContentTab
 import com.shrey.downloader.domain.model.ChannelScopePreset
 import com.shrey.downloader.domain.model.CollectionEntry
 import com.shrey.downloader.domain.model.CollectionPreview
+import com.shrey.downloader.domain.model.DownloadItem
 import com.shrey.downloader.domain.model.DownloadMode
 import com.shrey.downloader.domain.model.DownloadRequest
+import com.shrey.downloader.domain.model.DownloadStage
 import com.shrey.downloader.domain.model.EngineState
 import com.shrey.downloader.domain.model.FormatOption
 import com.shrey.downloader.domain.model.MediaInfo
 import com.shrey.downloader.domain.model.MediaSourceType
 import com.shrey.downloader.domain.model.ShreyError
 import com.shrey.downloader.domain.model.ShreySettings
+import com.shrey.downloader.domain.model.SubtitleMode
+import com.shrey.downloader.domain.model.SubtitleSelection
 import com.shrey.downloader.domain.model.ThumbnailOutputFormat
 import com.shrey.downloader.domain.repository.MediaExtractor
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.util.UUID
@@ -62,7 +70,9 @@ sealed interface HomeUiState {
         val options: List<FormatOption>,
         val selectedOption: FormatOption?,
         val showTechnicalDetails: Boolean = false,
-        val lastQueuedDownloadId: String? = null
+        val lastQueuedDownloadId: String? = null,
+        val subtitleMode: SubtitleMode = SubtitleMode.OFF,
+        val selectedSubtitleLangs: List<String> = emptyList()
     ) : HomeUiState
 
     data class PlaylistReady(
@@ -94,7 +104,8 @@ sealed interface HomeUiState {
         val availableStorageBytes: Long = 0L,
         val showConfirmDialog: Boolean = false,
         val lastQueuedBatchId: String? = null,
-        val actionError: String? = null
+        val actionError: String? = null,
+        val selectedMediaIds: Set<String> = emptySet()
     ) : HomeUiState {
         val effectiveLimit: Int?
             get() = when (scopePreset) {
@@ -112,6 +123,9 @@ sealed interface HomeUiState {
                 val limit = effectiveLimit ?: return downloadable
                 return downloadable.take(limit)
             }
+
+        val selectedDownloadableEntries: List<CollectionEntry>
+            get() = preview.entries.filter { it.availability.isDownloadable && it.mediaId in selectedMediaIds }
     }
 
     data class Error(val error: ShreyError) : HomeUiState
@@ -144,6 +158,31 @@ class HomeViewModel(
         initialValue = ShreySettings()
     )
 
+    val recentActivity: StateFlow<List<DownloadItem>> = downloadQueueManager.downloadsFlow
+        .map { list ->
+            list.asSequence()
+                .filter { !it.hiddenFromDownloadsHistory }
+                .filter {
+                    it.stage.isActive ||
+                        it.stage == DownloadStage.QUEUED ||
+                        it.stage == DownloadStage.COMPLETED
+                }
+                .sortedWith(
+                    compareByDescending<DownloadItem> { it.stage.isActive }
+                        .thenByDescending { it.completedAt ?: it.startedAt ?: it.createdAt }
+                )
+                .take(3)
+                .toList()
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = emptyList()
+        )
+
+    private val _incomingShareEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val incomingShareEvents: SharedFlow<Unit> = _incomingShareEvents.asSharedFlow()
+
     private var extractionJob: Job? = null
     private val extractionToken = AtomicLong(0L)
 
@@ -161,6 +200,12 @@ class HomeViewModel(
         _uiState.value = HomeUiState.Idle
     }
 
+    fun dismissDetail() {
+        extractionJob?.cancel()
+        extractionToken.incrementAndGet()
+        _uiState.value = HomeUiState.Idle
+    }
+
     fun onPasteClipboardText(clipboardText: String?) {
         if (clipboardText.isNullOrBlank()) return
         val extracted = UrlValidator.extractFirstUrlFromSharedText(clipboardText) ?: clipboardText.trim()
@@ -170,6 +215,7 @@ class HomeViewModel(
     fun onSharedTextReceived(sharedText: String?) {
         val extracted = UrlValidator.extractFirstUrlFromSharedText(sharedText) ?: return
         _urlInput.value = extracted
+        _incomingShareEvents.tryEmit(Unit)
         analyzeCurrentUrl()
     }
 
@@ -459,6 +505,60 @@ class HomeViewModel(
         _uiState.value = current.copy(showTechnicalDetails = !current.showTechnicalDetails)
     }
 
+    fun onSubtitleModeSelected(mode: SubtitleMode) {
+        val current = _uiState.value as? HomeUiState.Ready ?: return
+        val availableTracks = when (mode) {
+            SubtitleMode.OFF -> emptyList()
+            SubtitleMode.MANUAL -> current.media.manualSubtitles
+            SubtitleMode.AUTO -> current.media.automaticSubtitles
+        }
+        val effectiveMode = if (mode != SubtitleMode.OFF && availableTracks.isEmpty()) {
+            SubtitleMode.OFF
+        } else {
+            mode
+        }
+        val nextLangs = when (effectiveMode) {
+            SubtitleMode.OFF -> emptyList()
+            else -> {
+                val availableCodes = availableTracks.map { it.languageCode }.toSet()
+                current.selectedSubtitleLangs.filter { it in availableCodes }
+            }
+        }
+        _uiState.value = current.copy(
+            subtitleMode = effectiveMode,
+            selectedSubtitleLangs = nextLangs,
+            lastQueuedDownloadId = null
+        )
+    }
+
+    fun onToggleSubtitleLanguage(languageCode: String) {
+        val current = _uiState.value as? HomeUiState.Ready ?: return
+        if (current.subtitleMode == SubtitleMode.OFF) return
+        val availableTracks = when (current.subtitleMode) {
+            SubtitleMode.MANUAL -> current.media.manualSubtitles
+            SubtitleMode.AUTO -> current.media.automaticSubtitles
+            SubtitleMode.OFF -> emptyList()
+        }
+        if (availableTracks.none { it.languageCode == languageCode }) return
+        val updatedLangs = if (languageCode in current.selectedSubtitleLangs) {
+            current.selectedSubtitleLangs - languageCode
+        } else {
+            current.selectedSubtitleLangs + languageCode
+        }
+        _uiState.value = current.copy(
+            selectedSubtitleLangs = updatedLangs,
+            lastQueuedDownloadId = null
+        )
+    }
+
+    fun onClearAllSubtitles() {
+        val current = _uiState.value as? HomeUiState.Ready ?: return
+        _uiState.value = current.copy(
+            selectedSubtitleLangs = emptyList(),
+            lastQueuedDownloadId = null
+        )
+    }
+
     fun startSelectedDownload() {
         val current = _uiState.value as? HomeUiState.Ready ?: return
         val chosen = current.selectedOption ?: return
@@ -466,6 +566,38 @@ class HomeViewModel(
         viewModelScope.launch {
             val currentSettings = settingsDataStore.settingsFlow.first()
             val downloadId = UUID.randomUUID().toString()
+            val supportsSubtitles = current.selectedMode == DownloadMode.VIDEO_AUDIO ||
+                current.selectedMode == DownloadMode.VIDEO_ONLY
+            val subtitleSelection = if (supportsSubtitles &&
+                current.subtitleMode != SubtitleMode.OFF &&
+                current.selectedSubtitleLangs.isNotEmpty()
+            ) {
+                val trackByCode = when (current.subtitleMode) {
+                    SubtitleMode.MANUAL -> current.media.manualSubtitles
+                    SubtitleMode.AUTO -> current.media.automaticSubtitles
+                    SubtitleMode.OFF -> emptyList()
+                }.associateBy { it.languageCode }
+                val validCodes = current.selectedSubtitleLangs
+                    .filter { it in trackByCode }
+                    .distinct()
+                if (validCodes.isEmpty()) {
+                    SubtitleSelection.NONE
+                } else {
+                    SubtitleSelection(
+                        mode = current.subtitleMode,
+                        languageCodes = validCodes,
+                        languageLabels = validCodes.mapNotNull { trackByCode[it]?.languageName }
+                    )
+                }
+            } else {
+                SubtitleSelection.NONE
+            }
+            val qualityWithSub = buildString {
+                append("${current.selectedMode.label} · ${chosen.label}")
+                if (subtitleSelection.isEnabled) {
+                    append(" · CC ${subtitleSelection.summaryLabel()}")
+                }
+            }
             val request = DownloadRequest(
                 downloadId = downloadId,
                 sourceUrl = current.media.canonicalUrl ?: current.media.originalUrl,
@@ -476,12 +608,13 @@ class HomeViewModel(
                 selectedFormatId = chosen.id,
                 formatSelector = chosen.formatSelector,
                 outputExtension = chosen.outputExtension,
-                qualityLabel = "${current.selectedMode.label} · ${chosen.label}",
+                qualityLabel = qualityWithSub,
                 audioOutputFormat = current.selectedAudioFormat,
                 thumbnailOutputFormat = current.selectedThumbnailFormat,
                 requiresMerge = chosen.requiresMerge,
                 destinationTreeUri = currentSettings.customDestinationUri,
-                mediaId = current.media.id
+                mediaId = current.media.id,
+                subtitleSelection = subtitleSelection
             )
             downloadQueueManager.enqueue(request)
             val latest = _uiState.value
@@ -723,9 +856,87 @@ class HomeViewModel(
         }
     }
 
+    fun toggleChannelEntry(mediaId: String) {
+        val current = _uiState.value as? HomeUiState.ChannelReady ?: return
+        val entry = current.preview.entries.firstOrNull { it.mediaId == mediaId } ?: return
+        if (!entry.availability.isDownloadable) return
+        val updated = if (mediaId in current.selectedMediaIds) {
+            current.selectedMediaIds - mediaId
+        } else {
+            current.selectedMediaIds + mediaId
+        }
+        _uiState.value = current.copy(
+            selectedMediaIds = updated,
+            lastQueuedBatchId = null,
+            actionError = null
+        )
+    }
+
+    fun selectAllChannelEntries() {
+        val current = _uiState.value as? HomeUiState.ChannelReady ?: return
+        val allIds = current.preview.entries
+            .filter { it.availability.isDownloadable }
+            .map { it.mediaId }
+            .toSet()
+        _uiState.value = current.copy(
+            selectedMediaIds = allIds,
+            lastQueuedBatchId = null,
+            actionError = null
+        )
+    }
+
+    fun deselectAllChannelEntries() {
+        val current = _uiState.value as? HomeUiState.ChannelReady ?: return
+        _uiState.value = current.copy(
+            selectedMediaIds = emptySet(),
+            actionError = null
+        )
+    }
+
+    fun startSelectedChannelEntries() {
+        val current = _uiState.value as? HomeUiState.ChannelReady ?: return
+        val coordinator = batchCoordinator ?: return
+        val chosen = current.selectedDownloadableEntries
+        if (chosen.isEmpty()) {
+            _uiState.value = current.copy(actionError = "Select at least one available video to download.")
+            return
+        }
+
+        viewModelScope.launch {
+            val result = coordinator.startBatch(
+                preview = current.preview,
+                selectedEntries = chosen,
+                qualityPreset = current.qualityPreset,
+                audioOutputFormat = current.audioOutputFormat,
+                wifiOnly = current.wifiOnly
+            )
+            val latest = _uiState.value as? HomeUiState.ChannelReady ?: return@launch
+            result.fold(
+                onSuccess = { batchId ->
+                    _uiState.value = latest.copy(lastQueuedBatchId = batchId, actionError = null)
+                },
+                onFailure = { err ->
+                    val msg = (err as? ShreyError)?.userMessage ?: err.message ?: "Failed to queue selected channel videos."
+                    _uiState.value = latest.copy(actionError = msg)
+                }
+            )
+        }
+    }
+
+    fun requestChannelDownloadAll() {
+        val current = _uiState.value as? HomeUiState.ChannelReady ?: return
+        val updated = current.copy(
+            scopePreset = ChannelScopePreset.ALL,
+            showConfirmDialog = true,
+            availableStorageBytes = storagePublisher?.availableStorageBytes() ?: current.availableStorageBytes,
+            actionError = null
+        )
+        _uiState.value = updated
+    }
+
     fun requestChannelConfirmation() {
         val current = _uiState.value as? HomeUiState.ChannelReady ?: return
-        if (current.scopedEntries.isEmpty()) {
+        if (current.scopedEntries.isEmpty() && !current.usesAutoDiscovery) {
             _uiState.value = current.copy(actionError = "No downloadable items found for the selected tabs.")
             return
         }

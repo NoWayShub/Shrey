@@ -94,10 +94,12 @@ class UpdateStore(private val context: Context) {
             lastCheckedAtMillis = prefs[Keys.LAST_CHECKED_AT],
             checkState = checkState,
             lastErrorMessage = prefs[Keys.LAST_ERROR_MESSAGE],
-            installedEngineVersion = prefs[Keys.INSTALLED_ENGINE_VERSION]
-                ?: EngineCoordinator.BUNDLED_YT_DLP_VERSION,
-            lastKnownGoodEngineVersion = prefs[Keys.LAST_KNOWN_GOOD_ENGINE_VERSION]
-                ?: EngineCoordinator.BUNDLED_YT_DLP_VERSION,
+            installedEngineVersion = resolveAtLeastBundledEngineVersion(
+                prefs[Keys.INSTALLED_ENGINE_VERSION]
+            ),
+            lastKnownGoodEngineVersion = resolveAtLeastBundledEngineVersion(
+                prefs[Keys.LAST_KNOWN_GOOD_ENGINE_VERSION]
+            ),
             availableYtDlpVersion = prefs[Keys.AVAILABLE_YTDLP_VERSION],
             availableYtDlpUrl = prefs[Keys.AVAILABLE_YTDLP_URL],
             latestAppVersion = prefs[Keys.LATEST_APP_VERSION],
@@ -242,6 +244,16 @@ class UpdateStore(private val context: Context) {
         context.shreyUpdateDataStore.edit { prefs ->
             if (!appVersion.isNullOrBlank()) prefs[Keys.LAST_NOTIFIED_APP_VERSION] = appVersion
             if (!ytDlpVersion.isNullOrBlank()) prefs[Keys.LAST_NOTIFIED_YTDLP_VERSION] = ytDlpVersion
+        }
+    }
+
+    private fun resolveAtLeastBundledEngineVersion(persisted: String?): String {
+        val bundled = EngineCoordinator.BUNDLED_YT_DLP_VERSION
+        if (persisted.isNullOrBlank()) return bundled
+        return if (UpdateVersionComparator.isYtDlpVersionNewer(bundled, persisted)) {
+            bundled
+        } else {
+            persisted
         }
     }
 }

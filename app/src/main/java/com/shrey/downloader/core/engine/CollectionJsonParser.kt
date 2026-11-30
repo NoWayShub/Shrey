@@ -25,10 +25,7 @@ object CollectionJsonParser {
         tab: ChannelContentTab? = classified.requestedChannelTab,
         warnings: List<String> = emptyList()
     ): CollectionPreview {
-        val trimmed = rawJson.trim()
-        val jsonStart = trimmed.indexOf('{')
-        require(jsonStart >= 0) { "Collection extractor returned empty or non-JSON metadata" }
-        val root = JSONObject(trimmed.substring(jsonStart))
+        val root = extractJsonObject(rawJson)
 
         val ytType = root.optString("_type").takeIf { it.isNotBlank() }
         val extractorKey = root.optString("extractor_key").takeIf { it.isNotBlank() }
@@ -56,7 +53,12 @@ object CollectionJsonParser {
             ?: root.optString("uploader").takeIf { it.isNotBlank() }
             ?: root.optString("playlist_uploader").takeIf { it.isNotBlank() }
 
-        val coverThumb = extractBestThumbnail(root)
+        val coverThumb = extractAvatarOrCoverThumbnail(root, isChannel = refinedType == MediaSourceType.CHANNEL)
+        val bannerThumb = if (refinedType == MediaSourceType.CHANNEL) extractBannerThumbnail(root) else null
+        val description = root.optString("description").trim().takeIf { it.isNotBlank() }
+        val channelHandle = root.optString("uploader_id").trim().takeIf { it.isNotBlank() }
+            ?: classified.channelIdentifier?.takeIf { it.startsWith("@") }
+        val followerCount = root.optLong("channel_follower_count", -1L).takeIf { it > 0L }
 
         val declaredCount = root.optInt("playlist_count", -1).takeIf { it > 0 }
             ?: root.optInt("n_entries", -1).takeIf { it > 0 }
@@ -106,7 +108,11 @@ object CollectionJsonParser {
             nextStartIndex = startIndex + rawEntries.length().coerceAtLeast(1),
             availableTabs = discoveredTabs,
             extractorKey = extractorKey,
-            warnings = warnings
+            warnings = warnings,
+            description = description,
+            channelHandle = channelHandle,
+            bannerUrl = bannerThumb,
+            followerCount = followerCount
         )
     }
 
@@ -196,6 +202,52 @@ object CollectionJsonParser {
         return found.toList()
     }
 
+    private fun extractAvatarOrCoverThumbnail(obj: JSONObject, isChannel: Boolean): String? {
+        if (isChannel) {
+            val thumbs = obj.optJSONArray("thumbnails")
+            if (thumbs != null && thumbs.length() > 0) {
+                var bestAvatarUrl: String? = null
+                var bestAvatarArea = -1
+                for (i in 0 until thumbs.length()) {
+                    val t = thumbs.optJSONObject(i) ?: continue
+                    val url = t.optString("url").takeIf { it.startsWith("http") } ?: continue
+                    val id = t.optString("id").lowercase()
+                    val w = t.optInt("width", 0)
+                    val h = t.optInt("height", 0)
+                    val isAvatar = id.contains("avatar") || (w > 0 && h > 0 && w == h)
+                    if (isAvatar) {
+                        val area = w * h
+                        if (area >= bestAvatarArea) {
+                            bestAvatarArea = area
+                            bestAvatarUrl = url
+                        }
+                    }
+                }
+                if (bestAvatarUrl != null) return bestAvatarUrl
+            }
+        }
+        return extractBestThumbnail(obj)
+    }
+
+    private fun extractBannerThumbnail(obj: JSONObject): String? {
+        val thumbs = obj.optJSONArray("thumbnails") ?: return null
+        var bestBannerUrl: String? = null
+        var bestBannerWidth = -1
+        for (i in 0 until thumbs.length()) {
+            val t = thumbs.optJSONObject(i) ?: continue
+            val url = t.optString("url").takeIf { it.startsWith("http") } ?: continue
+            val id = t.optString("id").lowercase()
+            val w = t.optInt("width", 0)
+            val h = t.optInt("height", 0)
+            val isWideBanner = id.contains("banner") || (w > 0 && h > 0 && w >= h * 2)
+            if (isWideBanner && w >= bestBannerWidth) {
+                bestBannerWidth = w
+                bestBannerUrl = url
+            }
+        }
+        return bestBannerUrl
+    }
+
     private fun extractBestThumbnail(obj: JSONObject): String? {
         val direct = obj.optString("thumbnail").takeIf { it.startsWith("http") }
         val thumbs = obj.optJSONArray("thumbnails")
@@ -214,5 +266,27 @@ object CollectionJsonParser {
             if (bestUrl != null) return bestUrl
         }
         return direct
+    }
+
+    private fun extractJsonObject(rawJson: String): JSONObject {
+        val trimmed = rawJson.trim()
+        if (trimmed.isBlank() || trimmed.equals("null", ignoreCase = true)) {
+            throw IllegalArgumentException("Collection extractor returned empty collection response")
+        }
+        if (trimmed.startsWith("{")) {
+            return JSONObject(trimmed)
+        }
+        // Scan lines from the end first in case yt-dlp wrote warning lines containing braces before JSON.
+        val lines = trimmed.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+        for (i in lines.indices.reversed()) {
+            val line = lines[i]
+            if (line.startsWith("{") && line.endsWith("}")) {
+                val parsed = runCatching { JSONObject(line) }.getOrNull()
+                if (parsed != null) return parsed
+            }
+        }
+        val jsonStart = trimmed.indexOf('{')
+        require(jsonStart >= 0) { "Collection extractor returned empty or non-JSON metadata" }
+        return JSONObject(trimmed.substring(jsonStart))
     }
 }

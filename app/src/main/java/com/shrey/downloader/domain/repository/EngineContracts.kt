@@ -37,5 +37,9 @@ interface DownloadRepository {
     suspend fun markCancelled(downloadId: String)
     suspend fun prepareRetry(downloadId: String): DownloadRequest?
     suspend fun removeFromHistory(downloadId: String)
+    suspend fun setHiddenFromDownloadsHistory(downloadId: String, hidden: Boolean)
+    suspend fun clearDownloadsHistory(): Int
+    suspend fun setHiddenFromLibrary(downloadId: String, hidden: Boolean)
+    suspend fun unhideAllFromLibrary(): Int
     suspend fun reconcileInterruptedJobs(): Int
 }

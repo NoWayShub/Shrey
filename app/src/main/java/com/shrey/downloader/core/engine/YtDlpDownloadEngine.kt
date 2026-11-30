@@ -13,6 +13,8 @@ import com.shrey.downloader.domain.model.DownloadRequest
 import com.shrey.downloader.domain.model.DownloadResult
 import com.shrey.downloader.domain.model.DownloadStage
 import com.shrey.downloader.domain.model.ShreyError
+import com.shrey.downloader.domain.model.SubtitleMode
+import com.shrey.downloader.domain.model.SubtitleSelection
 import com.shrey.downloader.domain.model.ThumbnailOutputFormat
 import com.shrey.downloader.domain.repository.DownloadEngine
 import com.yausername.youtubedl_android.YoutubeDL
@@ -56,8 +58,8 @@ class YtDlpDownloadEngine(
                 DownloadProgress(
                     downloadId = request.downloadId,
                     stage = DownloadStage.PREPARING,
-                    progressPercent = 0f,
-                    message = "Preparing local download workspace…"
+                    progressPercent = null,
+                    message = "Preparing download…"
                 )
             )
 
@@ -157,6 +159,14 @@ class YtDlpDownloadEngine(
                 }
                 DownloadMode.THUMBNAIL_ONLY -> Unit
             }
+
+            if (request.mode == DownloadMode.VIDEO_AUDIO || request.mode == DownloadMode.VIDEO_ONLY) {
+                applySubtitleOptions(
+                    ytRequest = this,
+                    selection = request.subtitleSelection,
+                    ffmpegAvailable = diagnostics?.ffmpegAvailable == true
+                )
+            }
         }
 
         var currentStage = DownloadStage.EXTRACTING
@@ -164,8 +174,8 @@ class YtDlpDownloadEngine(
             DownloadProgress(
                 downloadId = request.downloadId,
                 stage = currentStage,
-                progressPercent = 0f,
-                message = "Connecting to media stream…"
+                progressPercent = null,
+                message = "Extracting streams…"
             )
         )
 
@@ -252,11 +262,38 @@ class YtDlpDownloadEngine(
             return DownloadResult.Failure(translateStorageFailure(t))
         }
 
+        val publishedSubtitles = mutableListOf<String>()
+        if (request.subtitleSelection.isEnabled &&
+            (request.mode == DownloadMode.VIDEO_AUDIO || request.mode == DownloadMode.VIDEO_ONLY)
+        ) {
+            val subtitleFiles = findProducedSubtitleFiles(workDir)
+            for (subFile in subtitleFiles) {
+                val subExt = subFile.extension.lowercase().ifBlank { "srt" }
+                val langSuffix = extractLanguageSuffixFromSubtitleFile(
+                    file = subFile,
+                    fallbackLang = request.subtitleSelection.languageCode
+                )
+                runCatching {
+                    storagePublisher.publishSidecarSubtitle(
+                        sourceFile = subFile,
+                        desiredTitle = request.mediaTitle,
+                        languageTag = langSuffix,
+                        extension = subExt,
+                        customTreeUriString = request.destinationTreeUri,
+                        relativeSubfolder = request.relativeSubfolder
+                    )
+                }.onSuccess { savedSub ->
+                    publishedSubtitles += savedSub.displayName
+                }
+            }
+        }
+
         return DownloadResult.Success(
             destinationUri = published.uriString,
             displayName = published.displayName,
             mimeType = published.mimeType,
-            fileSizeBytes = published.sizeBytes
+            fileSizeBytes = published.sizeBytes,
+            subtitleDisplayNames = publishedSubtitles
         )
     }
 
@@ -448,7 +485,7 @@ class YtDlpDownloadEngine(
     }
 
     private fun findProducedMediaFile(workDir: File): File? {
-        val ignoredExtensions = setOf("part", "ytdl", "temp", "tmp")
+        val ignoredExtensions = setOf("part", "ytdl", "temp", "tmp") + SUBTITLE_EXTENSIONS
         return workDir.listFiles()
             ?.filter { file ->
                 file.isFile &&
@@ -459,8 +496,54 @@ class YtDlpDownloadEngine(
             ?.maxByOrNull { it.length() }
     }
 
+    private fun findProducedSubtitleFiles(workDir: File): List<File> {
+        return workDir.listFiles()
+            ?.filter { file ->
+                file.isFile &&
+                    file.length() > 0L &&
+                    file.extension.lowercase() in SUBTITLE_EXTENSIONS &&
+                    !file.name.endsWith(".part", ignoreCase = true)
+            }
+            ?.sortedBy { it.name }
+            .orEmpty()
+    }
+
     companion object {
         private const val MAX_THUMBNAIL_BYTES = 25L * 1024L * 1024L
+        internal val SUBTITLE_EXTENSIONS = setOf("srt", "vtt", "ass", "ssa", "ttml", "lrc", "srv1", "srv2", "srv3", "json3")
+
+        internal fun applySubtitleOptions(
+            ytRequest: YoutubeDLRequest,
+            selection: SubtitleSelection,
+            ffmpegAvailable: Boolean
+        ): Boolean {
+            if (!selection.isEnabled) return false
+            val validLangs = selection.languageCodes
+                .map { it.trim() }
+                .filter { UrlValidator.isSafeSubtitleLanguage(it) }
+                .distinct()
+            if (validLangs.isEmpty()) return false
+
+            when (selection.mode) {
+                SubtitleMode.MANUAL -> ytRequest.addOption("--write-subs")
+                SubtitleMode.AUTO -> ytRequest.addOption("--write-auto-subs")
+                SubtitleMode.OFF -> return false
+            }
+            ytRequest.addOption("--sub-langs", validLangs.joinToString(","))
+            ytRequest.addOption("--sub-format", "srt/vtt/best")
+            if (ffmpegAvailable) {
+                ytRequest.addOption("--convert-subs", "srt")
+            }
+            return true
+        }
+
+        internal fun extractLanguageSuffixFromSubtitleFile(file: File, fallbackLang: String?): String? {
+            // yt-dlp names sidecar subtitles like "media_output.en.srt" or "media_output.en-US.vtt"
+            val nameWithoutExt = file.nameWithoutExtension
+            val candidate = nameWithoutExt.removePrefix("media_output").trimStart('.')
+            return candidate.takeIf { UrlValidator.isSafeSubtitleLanguage(it) }
+                ?: fallbackLang?.takeIf { UrlValidator.isSafeSubtitleLanguage(it) }
+        }
 
         private fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(20, TimeUnit.SECONDS)

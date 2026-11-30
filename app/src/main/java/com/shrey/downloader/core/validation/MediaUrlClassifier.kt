@@ -24,6 +24,7 @@ data class ClassifiedMediaUrl(
     val singleVideoUrl: String? = null,
     val playlistUrl: String? = null,
     val channelBaseUrl: String? = null,
+    val isDynamicMixPlaylist: Boolean = false,
     val error: ShreyError? = null
 )
 
@@ -90,6 +91,7 @@ object MediaUrlClassifier {
             val vid = segments.firstOrNull()?.takeIf { videoIdRegex.matches(it) }
             val listId = query["list"]?.takeIf { isSupportedPlaylistId(it) }
             if (vid != null && listId != null) {
+                val isMix = isDynamicYouTubeMixPlaylistId(listId)
                 return ClassifiedMediaUrl(
                     sourceType = MediaSourceType.AMBIGUOUS_VIDEO_OR_PLAYLIST,
                     normalizedUrl = valid.normalizedUrl,
@@ -98,7 +100,12 @@ object MediaUrlClassifier {
                     videoId = vid,
                     playlistId = listId,
                     singleVideoUrl = "https://www.youtube.com/watch?v=$vid",
-                    playlistUrl = "https://www.youtube.com/playlist?list=$listId"
+                    playlistUrl = if (isMix) {
+                        "https://www.youtube.com/watch?v=$vid&list=$listId"
+                    } else {
+                        "https://www.youtube.com/playlist?list=$listId"
+                    },
+                    isDynamicMixPlaylist = isMix
                 )
             }
             if (vid != null) {
@@ -129,6 +136,7 @@ object MediaUrlClassifier {
             val vid = query["v"]?.takeIf { videoIdRegex.matches(it) }
             val listId = query["list"]?.takeIf { isSupportedPlaylistId(it) }
             if (vid != null && listId != null) {
+                val isMix = isDynamicYouTubeMixPlaylistId(listId)
                 return ClassifiedMediaUrl(
                     sourceType = MediaSourceType.AMBIGUOUS_VIDEO_OR_PLAYLIST,
                     normalizedUrl = valid.normalizedUrl,
@@ -137,7 +145,12 @@ object MediaUrlClassifier {
                     videoId = vid,
                     playlistId = listId,
                     singleVideoUrl = "https://www.youtube.com/watch?v=$vid",
-                    playlistUrl = "https://www.youtube.com/playlist?list=$listId"
+                    playlistUrl = if (isMix) {
+                        "https://www.youtube.com/watch?v=$vid&list=$listId"
+                    } else {
+                        "https://www.youtube.com/playlist?list=$listId"
+                    },
+                    isDynamicMixPlaylist = isMix
                 )
             }
             if (vid != null) {
@@ -157,7 +170,8 @@ object MediaUrlClassifier {
                     host = host,
                     isYouTubeHost = true,
                     playlistId = listId,
-                    playlistUrl = "https://www.youtube.com/playlist?list=$listId"
+                    playlistUrl = "https://www.youtube.com/playlist?list=$listId",
+                    isDynamicMixPlaylist = isDynamicYouTubeMixPlaylistId(listId)
                 )
             }
         }
@@ -187,7 +201,8 @@ object MediaUrlClassifier {
                     host = host,
                     isYouTubeHost = true,
                     playlistId = listId,
-                    playlistUrl = "https://www.youtube.com/playlist?list=$listId"
+                    playlistUrl = "https://www.youtube.com/playlist?list=$listId",
+                    isDynamicMixPlaylist = isDynamicYouTubeMixPlaylistId(listId)
                 )
             }
         }
@@ -322,9 +337,17 @@ object MediaUrlClassifier {
     }
 
     /**
-     * Rejects synthetic auto-mixes (`RD...` radio playlists that are infinite/unbounded mixes)
-     * from masquerading as normal user playlists unless explicitly requested via /playlist?list=...
+     * Identifies YouTube auto-generated dynamic Mix/Radio playlist IDs (e.g. `RD...`, `RDCMF...`,
+     * `RDCMUC...`, `RDMM...`, `RDEM...`, `RDAMVM...`). Curated YouTube Music `RDCLAK...` playlists
+     * are static lists and are excluded.
      */
+    fun isDynamicYouTubeMixPlaylistId(id: String): Boolean {
+        val trimmed = id.trim()
+        if (!trimmed.startsWith("RD") || trimmed.length < 10) return false
+        if (trimmed.startsWith("RDCLAK")) return false
+        return true
+    }
+
     private fun isSupportedPlaylistId(id: String): Boolean {
         return playlistIdRegex.matches(id)
     }

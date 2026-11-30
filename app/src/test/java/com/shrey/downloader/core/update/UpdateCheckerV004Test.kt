@@ -436,7 +436,7 @@ class UpdateCheckerV004Test {
               }
             ]
         """.trimIndent()
-        val ytDlpNewerJson = """{"tag_name": "2026.11.20", "name": "2026.11.20", "html_url": "https://github.com/yt-dlp/yt-dlp/releases/tag/2026.11.20", "assets": []}"""
+        val ytDlpNewerJson = """{"tag_name": "2026.12.01", "name": "2026.12.01", "html_url": "https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.01", "assets": []}"""
 
         val manager = buildManagerWithOkHttp(
             installedVersion = "0.0.4-dev",

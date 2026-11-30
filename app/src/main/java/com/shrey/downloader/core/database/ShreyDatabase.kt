@@ -14,7 +14,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         BatchItemEntity::class,
         ChannelDiscoveryCheckpointEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class ShreyDatabase : RoomDatabase() {
@@ -123,12 +123,19 @@ abstract class ShreyDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4: Migration = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `downloads` ADD COLUMN `hiddenFromDownloadsHistory` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `downloads` ADD COLUMN `hiddenFromLibrary` INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun create(context: Context): ShreyDatabase = Room.databaseBuilder(
             context.applicationContext,
             ShreyDatabase::class.java,
             "shrey_downloads.db"
         )
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
             .build()
     }
 }

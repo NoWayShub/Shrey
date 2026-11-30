@@ -71,7 +71,8 @@ interface DownloadDao {
             mimeType = :mimeType,
             completedAt = :completedAt,
             lastError = NULL,
-            technicalError = NULL
+            technicalError = NULL,
+            hiddenFromLibrary = 0
         WHERE id = :id
         """
     )
@@ -121,7 +122,8 @@ interface DownloadDao {
             statusMessage = 'Queued for retry',
             lastError = NULL,
             technicalError = NULL,
-            retryCount = retryCount + 1
+            retryCount = retryCount + 1,
+            hiddenFromDownloadsHistory = 0
         WHERE id = :id
         """
     )
@@ -139,6 +141,35 @@ interface DownloadDao {
         """
     )
     suspend fun markInFlightAsInterrupted(): Int
+
+    @Query("UPDATE downloads SET hiddenFromDownloadsHistory = :hidden WHERE id = :id")
+    suspend fun setHiddenFromDownloadsHistory(id: String, hidden: Boolean)
+
+    @Query(
+        """
+        UPDATE downloads
+        SET hiddenFromDownloadsHistory = 1
+        WHERE batchId IS NULL
+          AND status = 'COMPLETED'
+          AND hiddenFromDownloadsHistory = 0
+        """
+    )
+    suspend fun hideCompletedStandaloneFromDownloadsHistory(): Int
+
+    @Query(
+        """
+        DELETE FROM downloads
+        WHERE batchId IS NULL
+          AND status IN ('FAILED', 'CANCELLED', 'INTERRUPTED')
+        """
+    )
+    suspend fun deleteFailedStandaloneHistory(): Int
+
+    @Query("UPDATE downloads SET hiddenFromLibrary = :hidden WHERE id = :id")
+    suspend fun setHiddenFromLibrary(id: String, hidden: Boolean)
+
+    @Query("UPDATE downloads SET hiddenFromLibrary = 0 WHERE hiddenFromLibrary = 1")
+    suspend fun unhideAllFromLibrary(): Int
 
     @Query("DELETE FROM downloads WHERE id = :id")
     suspend fun deleteById(id: String)

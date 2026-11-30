@@ -83,7 +83,9 @@ object DownloadMapper {
         retryCount = entity.retryCount,
         batchId = entity.batchId,
         mediaId = entity.mediaId,
-        relativeSubfolder = entity.relativeSubfolder
+        relativeSubfolder = entity.relativeSubfolder,
+        hiddenFromDownloadsHistory = entity.hiddenFromDownloadsHistory,
+        hiddenFromLibrary = entity.hiddenFromLibrary
     )
 
     fun toRequest(item: DownloadItem): DownloadRequest = DownloadRequest(

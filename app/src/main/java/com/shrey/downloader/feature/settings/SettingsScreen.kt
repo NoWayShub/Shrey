@@ -6,67 +6,71 @@ import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.NewReleases
+import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.SignalCellularAlt
+import androidx.compose.material.icons.outlined.Vibration
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.BuildConfig
-import com.shrey.downloader.core.design.ShreyGlassButton
-import com.shrey.downloader.core.design.ShreyGlassCard
+import com.shrey.downloader.core.design.LocalReducedMotion
+import com.shrey.downloader.core.design.ShreyCardTone
+import com.shrey.downloader.core.design.ShreyFrostedHeaderLayout
+import com.shrey.downloader.core.design.ShreyGlassFilterBar
+import com.shrey.downloader.core.design.ShreySecondaryButton
+import com.shrey.downloader.core.design.ShreySectionHeader
 import com.shrey.downloader.core.design.ShreySegmentedControl
+import com.shrey.downloader.core.design.ShreySelectableChip
+import com.shrey.downloader.core.design.ShreySettingsRow
+import com.shrey.downloader.core.design.ShreySettingsToggleRow
+import com.shrey.downloader.core.design.ShreySurfaceCard
 import com.shrey.downloader.core.design.ShreyThemeTokens
-import com.shrey.downloader.core.design.ShreyTopGradualBlurContainer
-import com.shrey.downloader.core.design.rememberShreyHaptics
+import com.shrey.downloader.core.diagnostics.ShreyPerfMonitor
 import com.shrey.downloader.core.update.UpdateChannel
 import com.shrey.downloader.core.update.UpdateSnapshot
 import com.shrey.downloader.domain.model.AudioOutputFormat
@@ -79,7 +83,17 @@ import com.shrey.downloader.domain.model.ThemeMode
 import com.shrey.downloader.navigation.LocalShreyBottomBarPadding
 import com.shrey.downloader.navigation.rememberShreyBottomScrollClearance
 
-@OptIn(ExperimentalLayoutApi::class)
+private const val SHREY_OFFICIAL_WEBSITE_URL = "https://nowayshub.github.io/Shrey/"
+private const val SHREY_GITHUB_REPO_URL = "https://github.com/NoWayShub/Shrey"
+private const val SHREY_GITHUB_RELEASES_URL = "https://github.com/NoWayShub/Shrey/releases"
+
+enum class SettingsSection(val label: String) {
+    DOWNLOADS("Downloads"),
+    EXPERIENCE("Experience"),
+    UPDATES("Updates"),
+    ABOUT("About")
+}
+
 @Composable
 fun SettingsScreen(
     viewModel: SettingsViewModel,
@@ -142,7 +156,7 @@ fun SettingsScreen(
             runCatching {
                 context.startActivity(viewModel.apkUpdateVerifier.buildReleasePageIntent(url))
             }.onFailure {
-                Toast.makeText(context, "Unable to open release page", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "Unable to open link", Toast.LENGTH_SHORT).show()
             }
         },
         onOpenVerifiedApk = { uriString ->
@@ -151,7 +165,7 @@ fun SettingsScreen(
             }.onFailure {
                 Toast.makeText(
                     context,
-                    "Verified APK saved in Downloads/Shrey. Open it from Files to install.",
+                    "Update saved in Downloads/Shrey. Open it from Files to install.",
                     Toast.LENGTH_LONG
                 ).show()
             }
@@ -167,13 +181,12 @@ fun SettingsScreen(
     )
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreenContent(
     settings: ShreySettings,
-    engineState: EngineState,
+    @Suppress("UNUSED_PARAMETER") engineState: EngineState = EngineState.Idle,
     onThemeSelected: (ThemeMode) -> Unit,
-    onGlassModeSelected: (GlassEffectMode) -> Unit,
+    @Suppress("UNUSED_PARAMETER") onGlassModeSelected: (GlassEffectMode) -> Unit = {},
     onDefaultModeSelected: (DownloadMode) -> Unit,
     onDefaultVideoQualitySelected: (DefaultVideoQuality) -> Unit,
     onDefaultAudioFormatSelected: (AudioOutputFormat) -> Unit,
@@ -182,7 +195,7 @@ fun SettingsScreenContent(
     onAllowMobileDataChanged: (Boolean) -> Unit,
     onHapticsChanged: (Boolean) -> Unit,
     onNotificationsChanged: (Boolean) -> Unit,
-    onRetryEngine: () -> Unit,
+    @Suppress("UNUSED_PARAMETER") onRetryEngine: () -> Unit = {},
     onOpenLicenses: () -> Unit,
     onOpenAbout: () -> Unit,
     contentBottomPadding: PaddingValues,
@@ -193,155 +206,229 @@ fun SettingsScreenContent(
     onOpenReleasePage: (String) -> Unit = {},
     onOpenVerifiedApk: (String) -> Unit = {},
     onAutoCheckUpdatesChanged: (Boolean) -> Unit = {},
-    onAutoInstallEngineChanged: (Boolean) -> Unit = {},
+    @Suppress("UNUSED_PARAMETER") onAutoInstallEngineChanged: (Boolean) -> Unit = {},
     onNotifyOnUpdatesChanged: (Boolean) -> Unit = {},
-    onUpdateChannelSelected: (UpdateChannel) -> Unit = {}
+    onUpdateChannelSelected: (UpdateChannel) -> Unit = {},
+    initialSection: SettingsSection = SettingsSection.DOWNLOADS
 ) {
     val palette = ShreyThemeTokens.palette
-    val haptics = rememberShreyHaptics()
-    val density = LocalDensity.current
-    val statusBarTop = with(density) { WindowInsets.statusBars.getTop(this).toDp() }
+    val reducedMotion = LocalReducedMotion.current
     val bottomScrollClearance = rememberShreyBottomScrollClearance(contentBottomPadding)
-    val scrollState = rememberScrollState()
-    val topBlurProgress by remember {
-        derivedStateOf { (scrollState.value / 72f).coerceIn(0f, 1f) }
+
+    var selectedSection by rememberSaveable { mutableStateOf(initialSection) }
+
+    // Independent scroll positions per Settings section so returning to any tab restores cleanly
+    val downloadsListState = rememberLazyListState()
+    val experienceListState = rememberLazyListState()
+    val updatesListState = rememberLazyListState()
+    val aboutListState = rememberLazyListState()
+
+    val activeListState = when (selectedSection) {
+        SettingsSection.DOWNLOADS -> downloadsListState
+        SettingsSection.EXPERIENCE -> experienceListState
+        SettingsSection.UPDATES -> updatesListState
+        SettingsSection.ABOUT -> aboutListState
     }
-    val cardPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp)
 
-    ShreyTopGradualBlurContainer(
-        scrollProgress = topBlurProgress,
-        scrollOffsetProvider = { scrollState.value },
-        modifier = modifier
+    LaunchedEffect(selectedSection) {
+        ShreyPerfMonitor.markActiveSection("settings:${selectedSection.name.lowercase()}")
+    }
+
+    ShreyFrostedHeaderLayout(
+        listState = activeListState,
+        estimatedHeaderHeight = 136.dp,
+        modifier = modifier,
+        headerContent = {
+            Text(
+                text = "Settings",
+                style = MaterialTheme.typography.headlineMedium,
+                color = palette.textPrimary
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = "Downloads, appearance & app updates",
+                style = MaterialTheme.typography.bodyMedium,
+                color = palette.textSecondary
+            )
+            Spacer(Modifier.height(12.dp))
+            ShreyGlassFilterBar(
+                items = SettingsSection.entries,
+                selectedItem = selectedSection,
+                labelFor = { it.label },
+                onSelect = { section ->
+                    if (section != selectedSection) {
+                        selectedSection = section
+                    }
+                },
+                testTagPrefix = "settings_tab"
+            )
+        }
+    ) { topContentPadding ->
+        AnimatedContent(
+            targetState = selectedSection,
+            transitionSpec = {
+                if (reducedMotion) {
+                    EnterTransition.None togetherWith ExitTransition.None
+                } else {
+                    fadeIn(tween(140)) togetherWith fadeOut(tween(100))
+                }
+            },
+            contentAlignment = Alignment.TopCenter,
+            label = "settings_section_transition",
+            modifier = Modifier.fillMaxSize()
+        ) { section ->
+            when (section) {
+                SettingsSection.DOWNLOADS -> DownloadsSettingsSection(
+                    listState = downloadsListState,
+                    settings = settings,
+                    topContentPadding = topContentPadding,
+                    bottomScrollClearance = bottomScrollClearance,
+                    onDefaultModeSelected = onDefaultModeSelected,
+                    onDefaultVideoQualitySelected = onDefaultVideoQualitySelected,
+                    onDefaultAudioFormatSelected = onDefaultAudioFormatSelected,
+                    onChooseFolder = onChooseFolder,
+                    onResetFolder = onResetFolder,
+                    onAllowMobileDataChanged = onAllowMobileDataChanged
+                )
+
+                SettingsSection.EXPERIENCE -> ExperienceSettingsSection(
+                    listState = experienceListState,
+                    settings = settings,
+                    topContentPadding = topContentPadding,
+                    bottomScrollClearance = bottomScrollClearance,
+                    onThemeSelected = onThemeSelected,
+                    onNotificationsChanged = onNotificationsChanged,
+                    onHapticsChanged = onHapticsChanged
+                )
+
+                SettingsSection.UPDATES -> UpdatesSettingsSection(
+                    listState = updatesListState,
+                    updateSnapshot = updateSnapshot,
+                    topContentPadding = topContentPadding,
+                    bottomScrollClearance = bottomScrollClearance,
+                    onCheckUpdatesNow = onCheckUpdatesNow,
+                    onDownloadAppApk = onDownloadAppApk,
+                    onOpenReleasePage = onOpenReleasePage,
+                    onOpenVerifiedApk = onOpenVerifiedApk,
+                    onAutoCheckUpdatesChanged = onAutoCheckUpdatesChanged,
+                    onNotifyOnUpdatesChanged = onNotifyOnUpdatesChanged,
+                    onUpdateChannelSelected = onUpdateChannelSelected
+                )
+
+                SettingsSection.ABOUT -> AboutSettingsSection(
+                    listState = aboutListState,
+                    topContentPadding = topContentPadding,
+                    bottomScrollClearance = bottomScrollClearance,
+                    onOpenAbout = onOpenAbout,
+                    onOpenReleasePage = onOpenReleasePage,
+                    onOpenLicenses = onOpenLicenses
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DownloadsSettingsSection(
+    listState: LazyListState,
+    settings: ShreySettings,
+    topContentPadding: Dp,
+    bottomScrollClearance: Dp,
+    onDefaultModeSelected: (DownloadMode) -> Unit,
+    onDefaultVideoQualitySelected: (DefaultVideoQuality) -> Unit,
+    onDefaultAudioFormatSelected: (AudioOutputFormat) -> Unit,
+    onChooseFolder: () -> Unit,
+    onResetFolder: () -> Unit,
+    onAllowMobileDataChanged: (Boolean) -> Unit
+) {
+    val palette = ShreyThemeTokens.palette
+    LazyColumn(
+        state = listState,
+        modifier = Modifier
+            .fillMaxSize()
+            .widthIn(max = 640.dp)
+            .testTag("settings_scroll_container"),
+        contentPadding = PaddingValues(
+            start = 20.dp,
+            end = 20.dp,
+            top = topContentPadding,
+            bottom = bottomScrollClearance
+        ),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .widthIn(max = 640.dp)
-                .verticalScroll(scrollState)
-                .padding(start = 18.dp, end = 18.dp, top = statusBarTop + 16.dp)
-                .testTag("settings_scroll_container"),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Column(modifier = Modifier.padding(horizontal = 2.dp)) {
-                Text(
-                    text = "Settings",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = palette.textPrimary
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    text = "Appearance, defaults, storage & local engine",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = palette.textSecondary
-                )
-            }
-
-            // Appearance
-            ShreyGlassCard(contentPadding = cardPadding) {
-                SettingGroupTitle("Appearance")
-                Spacer(Modifier.height(10.dp))
-                SettingSubLabel("Theme")
-                Spacer(Modifier.height(6.dp))
-                ShreySegmentedControl(
-                    items = ThemeMode.entries,
-                    selectedItem = settings.themeMode,
-                    labelFor = { it.label },
-                    onSelect = onThemeSelected,
-                    testTagPrefix = "theme",
-                    itemHeight = 40.dp
-                )
-                Spacer(Modifier.height(12.dp))
-                HorizontalDivider(color = palette.divider)
-                Spacer(Modifier.height(10.dp))
-                SettingSubLabel("Glass Effects")
-                Spacer(Modifier.height(6.dp))
-                ShreySegmentedControl(
-                    items = GlassEffectMode.entries,
-                    selectedItem = settings.glassEffectMode,
-                    labelFor = { it.label },
-                    onSelect = onGlassModeSelected,
-                    testTagPrefix = "glass",
-                    itemHeight = 40.dp
-                )
-            }
-
-            // Download Defaults
-            ShreyGlassCard(contentPadding = cardPadding) {
-                SettingGroupTitle("Download Defaults")
-                Spacer(Modifier.height(10.dp))
-
+        item(key = "settings_downloads_card", contentType = "card") {
+            ShreySurfaceCard(
+                tone = ShreyCardTone.Elevated,
+                contentPadding = PaddingValues(16.dp)
+            ) {
                 SettingSubLabel("Default Mode")
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(8.dp))
                 FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     DownloadMode.entries.forEach { mode ->
-                        SettingPillChip(
+                        ShreySelectableChip(
                             label = mode.label,
                             selected = settings.defaultDownloadMode == mode,
-                            onClick = {
-                                haptics.tap()
-                                onDefaultModeSelected(mode)
-                            }
+                            onClick = { onDefaultModeSelected(mode) },
+                            testTag = "default_mode_${mode.name.lowercase()}"
                         )
                     }
                 }
 
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(14.dp))
                 HorizontalDivider(color = palette.divider)
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(12.dp))
 
                 SettingSubLabel("Preferred Video Quality")
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(8.dp))
                 FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     DefaultVideoQuality.entries.forEach { quality ->
-                        SettingPillChip(
+                        ShreySelectableChip(
                             label = quality.label,
                             selected = settings.defaultVideoQuality == quality,
-                            onClick = {
-                                haptics.tap()
-                                onDefaultVideoQualitySelected(quality)
-                            }
+                            onClick = { onDefaultVideoQualitySelected(quality) },
+                            testTag = "default_quality_${quality.name.lowercase()}"
                         )
                     }
                 }
 
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(14.dp))
                 HorizontalDivider(color = palette.divider)
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(12.dp))
 
                 SettingSubLabel("Default Audio Format")
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(8.dp))
                 FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     AudioOutputFormat.entries.forEach { fmt ->
-                        SettingPillChip(
+                        ShreySelectableChip(
                             label = fmt.label,
                             selected = settings.defaultAudioFormat == fmt,
-                            onClick = {
-                                haptics.tap()
-                                onDefaultAudioFormatSelected(fmt)
-                            }
+                            onClick = { onDefaultAudioFormatSelected(fmt) },
+                            testTag = "default_audio_${fmt.name.lowercase()}"
                         )
                     }
                 }
-            }
 
-            // Storage Destination
-            ShreyGlassCard(contentPadding = cardPadding) {
-                SettingGroupTitle("Storage Destination")
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(14.dp))
+                HorizontalDivider(color = palette.divider)
+                Spacer(Modifier.height(12.dp))
+
+                SettingSubLabel("Download Location")
+                Spacer(Modifier.height(4.dp))
                 Text(
                     text = if (settings.customDestinationUri != null) {
-                        "Custom folder: ${settings.customDestinationLabel ?: "Selected Folder"}"
+                        settings.customDestinationLabel ?: "Custom Folder"
                     } else {
-                        "Default Android MediaStore (Movies/Shrey, Music/Shrey, Pictures/Shrey)"
+                        "Default device folders (Movies/Shrey, Music/Shrey, Pictures/Shrey)"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.textSecondary
@@ -351,7 +438,7 @@ fun SettingsScreenContent(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    ShreyGlassButton(
+                    ShreySecondaryButton(
                         text = "Choose Folder",
                         leadingIcon = Icons.Outlined.FolderOpen,
                         onClick = onChooseFolder,
@@ -362,97 +449,141 @@ fun SettingsScreenContent(
                             .testTag("choose_folder_button")
                     )
                     if (settings.customDestinationUri != null) {
-                        ShreyGlassButton(
+                        ShreySecondaryButton(
                             text = "Use Default",
                             onClick = onResetFolder,
                             contentColor = palette.textSecondary,
                             height = 42.dp,
-                            horizontalPadding = 12.dp
+                            horizontalPadding = 12.dp,
+                            modifier = Modifier.testTag("reset_folder_button")
                         )
                     }
                 }
             }
+        }
 
-            // Transfers, Feedback & Notifications
-            ShreyGlassCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)) {
-                SettingGroupTitle("Behavior")
-                Spacer(Modifier.height(4.dp))
-                SettingToggleRow(
+        item(key = "settings_mobile_data_card", contentType = "toggle_card") {
+            ShreySurfaceCard(
+                tone = ShreyCardTone.Elevated,
+                contentPadding = PaddingValues(vertical = 4.dp)
+            ) {
+                ShreySettingsToggleRow(
+                    icon = Icons.Outlined.SignalCellularAlt,
                     title = "Download over mobile data",
-                    subtitle = "Allow transfers on metered cellular networks",
+                    subtitle = "Allow transfers when not connected to Wi-Fi",
                     checked = settings.allowMobileData,
                     onCheckedChange = onAllowMobileDataChanged,
                     testTag = "toggle_mobile_data"
                 )
-                HorizontalDivider(color = palette.divider)
-                SettingToggleRow(
-                    title = "Haptic feedback",
-                    subtitle = "Subtle tactile response on primary actions",
-                    checked = settings.hapticsEnabled,
-                    onCheckedChange = onHapticsChanged,
-                    testTag = "toggle_haptics"
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExperienceSettingsSection(
+    listState: LazyListState,
+    settings: ShreySettings,
+    topContentPadding: Dp,
+    bottomScrollClearance: Dp,
+    onThemeSelected: (ThemeMode) -> Unit,
+    onNotificationsChanged: (Boolean) -> Unit,
+    onHapticsChanged: (Boolean) -> Unit
+) {
+    val palette = ShreyThemeTokens.palette
+    LazyColumn(
+        state = listState,
+        modifier = Modifier
+            .fillMaxSize()
+            .widthIn(max = 640.dp)
+            .testTag("settings_scroll_container"),
+        contentPadding = PaddingValues(
+            start = 20.dp,
+            end = 20.dp,
+            top = topContentPadding,
+            bottom = bottomScrollClearance
+        ),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        item(key = "settings_appearance_card", contentType = "card") {
+            ShreySurfaceCard(
+                tone = ShreyCardTone.Elevated,
+                contentPadding = PaddingValues(16.dp)
+            ) {
+                SettingSubLabel("Appearance")
+                Spacer(Modifier.height(8.dp))
+                ShreySegmentedControl(
+                    items = ThemeMode.entries,
+                    selectedItem = settings.themeMode,
+                    labelFor = { it.label },
+                    onSelect = onThemeSelected,
+                    testTagPrefix = "theme",
+                    itemHeight = 40.dp
                 )
-                HorizontalDivider(color = palette.divider)
-                SettingToggleRow(
+            }
+        }
+
+        item(key = "settings_feedback_card", contentType = "toggle_card") {
+            ShreySurfaceCard(
+                tone = ShreyCardTone.Elevated,
+                contentPadding = PaddingValues(vertical = 4.dp)
+            ) {
+                ShreySettingsToggleRow(
+                    icon = Icons.Outlined.Notifications,
                     title = "Download notifications",
                     subtitle = "Show progress and completion alerts",
                     checked = settings.notificationsEnabled,
                     onCheckedChange = onNotificationsChanged,
                     testTag = "toggle_notifications"
                 )
+                HorizontalDivider(
+                    color = palette.divider,
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                )
+                ShreySettingsToggleRow(
+                    icon = Icons.Outlined.Vibration,
+                    title = "Haptic feedback",
+                    subtitle = "Subtle tactile response during interactions",
+                    checked = settings.hapticsEnabled,
+                    onCheckedChange = onHapticsChanged,
+                    testTag = "toggle_haptics"
+                )
             }
+        }
+    }
+}
 
-            // Local Engine Diagnostics
-            ShreyGlassCard(contentPadding = cardPadding) {
-                SettingGroupTitle("Local Extraction Engine")
-                Spacer(Modifier.height(10.dp))
-                when (engineState) {
-                    EngineState.Idle, EngineState.Initializing -> {
-                        Text(
-                            text = "Initializing local yt-dlp and FFmpeg binaries…",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = palette.textSecondary
-                        )
-                    }
-                    is EngineState.Ready -> {
-                        val diag = engineState.diagnostics
-                        DiagnosticRow("yt-dlp", diag.ytDlpVersion ?: "Bundled")
-                        Spacer(Modifier.height(6.dp))
-                        DiagnosticRow(
-                            "FFmpeg",
-                            if (diag.ffmpegAvailable) "${diag.ffmpegVersion} (merge & transcode)" else "Unavailable"
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        DiagnosticRow(
-                            "JS Runtime (EJS)",
-                            diag.jsRuntimeName ?: "Not detected"
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            text = diag.jsRuntimeNote,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = palette.textTertiary
-                        )
-                    }
-                    is EngineState.Failed -> {
-                        Text(
-                            text = engineState.error.userMessage,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = palette.statusError
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        ShreyGlassButton(
-                            text = "Retry Initialization",
-                            leadingIcon = Icons.Outlined.Refresh,
-                            onClick = onRetryEngine,
-                            height = 42.dp
-                        )
-                    }
-                }
-            }
-
-            // Intelligent Updates
-            if (updateSnapshot != null) {
+@Composable
+private fun UpdatesSettingsSection(
+    listState: LazyListState,
+    updateSnapshot: UpdateSnapshot?,
+    topContentPadding: Dp,
+    bottomScrollClearance: Dp,
+    onCheckUpdatesNow: () -> Unit,
+    onDownloadAppApk: () -> Unit,
+    onOpenReleasePage: (String) -> Unit,
+    onOpenVerifiedApk: (String) -> Unit,
+    onAutoCheckUpdatesChanged: (Boolean) -> Unit,
+    onNotifyOnUpdatesChanged: (Boolean) -> Unit,
+    onUpdateChannelSelected: (UpdateChannel) -> Unit
+) {
+    val palette = ShreyThemeTokens.palette
+    LazyColumn(
+        state = listState,
+        modifier = Modifier
+            .fillMaxSize()
+            .widthIn(max = 640.dp)
+            .testTag("settings_scroll_container"),
+        contentPadding = PaddingValues(
+            start = 20.dp,
+            end = 20.dp,
+            top = topContentPadding,
+            bottom = bottomScrollClearance
+        ),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        if (updateSnapshot != null) {
+            item(key = "settings_updates_card", contentType = "updates_card") {
                 SettingsUpdatesCard(
                     snapshot = updateSnapshot,
                     onCheckNow = onCheckUpdatesNow,
@@ -460,47 +591,153 @@ fun SettingsScreenContent(
                     onOpenReleasePage = onOpenReleasePage,
                     onOpenVerifiedApk = onOpenVerifiedApk,
                     onAutoCheckChanged = onAutoCheckUpdatesChanged,
-                    onAutoInstallEngineChanged = onAutoInstallEngineChanged,
                     onNotifyOnUpdatesChanged = onNotifyOnUpdatesChanged,
                     onChannelSelected = onUpdateChannelSelected
                 )
             }
-
-            // About & Legal
-            ShreyGlassCard(contentPadding = PaddingValues(vertical = 4.dp, horizontal = 16.dp)) {
-                NavigationRow(
-                    icon = Icons.Outlined.Description,
-                    title = "Open-Source Licenses",
-                    subtitle = "yt-dlp, youtubedl-android, FFmpeg & AndroidX",
-                    onClick = onOpenLicenses,
-                    testTag = "settings_licenses_row"
-                )
-                HorizontalDivider(color = palette.divider)
-                NavigationRow(
-                    icon = Icons.Outlined.Info,
-                    title = "About Shrey",
-                    subtitle = "Version ${BuildConfig.VERSION_NAME} · Local privacy statement",
-                    onClick = onOpenAbout,
-                    testTag = "settings_about_row"
-                )
+        } else {
+            item(key = "settings_updates_fallback_card", contentType = "updates_card") {
+                ShreySurfaceCard(
+                    tone = ShreyCardTone.Elevated,
+                    contentPadding = PaddingValues(16.dp),
+                    modifier = Modifier.testTag("settings_updates_card")
+                ) {
+                    Text(
+                        text = "Shrey",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = palette.textPrimary
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "Installed version ${BuildConfig.VERSION_NAME}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.textSecondary
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    ShreySecondaryButton(
+                        text = "Check for Updates",
+                        leadingIcon = Icons.Outlined.Refresh,
+                        onClick = onCheckUpdatesNow,
+                        height = 42.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("updates_check_now_button")
+                    )
+                }
             }
-
-            Spacer(
-                modifier = Modifier
-                    .height(bottomScrollClearance)
-                    .testTag("settings_bottom_scroll_spacer")
-            )
         }
     }
 }
 
 @Composable
-private fun SettingGroupTitle(text: String) {
-    Text(
-        text = text.uppercase(),
-        style = MaterialTheme.typography.labelSmall,
-        color = ShreyThemeTokens.palette.textTertiary
-    )
+private fun AboutSettingsSection(
+    listState: LazyListState,
+    topContentPadding: Dp,
+    bottomScrollClearance: Dp,
+    onOpenAbout: () -> Unit,
+    onOpenReleasePage: (String) -> Unit,
+    onOpenLicenses: () -> Unit
+) {
+    val palette = ShreyThemeTokens.palette
+    LazyColumn(
+        state = listState,
+        modifier = Modifier
+            .fillMaxSize()
+            .widthIn(max = 640.dp)
+            .testTag("settings_scroll_container"),
+        contentPadding = PaddingValues(
+            start = 20.dp,
+            end = 20.dp,
+            top = topContentPadding,
+            bottom = bottomScrollClearance
+        ),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        item(key = "settings_about_card", contentType = "about_card") {
+            ShreySurfaceCard(
+                tone = ShreyCardTone.Elevated,
+                contentPadding = PaddingValues(vertical = 4.dp)
+            ) {
+                ShreySettingsRow(
+                    icon = Icons.Outlined.Info,
+                    title = "About Shrey",
+                    subtitle = "Version ${BuildConfig.VERSION_NAME}",
+                    onClick = onOpenAbout,
+                    modifier = Modifier.testTag("settings_about_row")
+                )
+                HorizontalDivider(
+                    color = palette.divider,
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                )
+                ShreySettingsRow(
+                    icon = Icons.Outlined.Language,
+                    title = "Official Website",
+                    subtitle = "nowayshub.github.io/Shrey",
+                    onClick = { onOpenReleasePage(SHREY_OFFICIAL_WEBSITE_URL) },
+                    modifier = Modifier.testTag("settings_website_row")
+                )
+                HorizontalDivider(
+                    color = palette.divider,
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                )
+                ShreySettingsRow(
+                    icon = Icons.Outlined.Code,
+                    title = "GitHub Repository",
+                    subtitle = "github.com/NoWayShub/Shrey",
+                    onClick = { onOpenReleasePage(SHREY_GITHUB_REPO_URL) },
+                    modifier = Modifier.testTag("settings_github_row")
+                )
+                HorizontalDivider(
+                    color = palette.divider,
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                )
+                ShreySettingsRow(
+                    icon = Icons.Outlined.NewReleases,
+                    title = "Releases",
+                    subtitle = "View official Shrey releases",
+                    onClick = { onOpenReleasePage(SHREY_GITHUB_RELEASES_URL) },
+                    modifier = Modifier.testTag("settings_releases_row")
+                )
+                HorizontalDivider(
+                    color = palette.divider,
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                )
+                ShreySettingsRow(
+                    icon = Icons.Outlined.Description,
+                    title = "Licenses & Acknowledgements",
+                    subtitle = "Open-source software notices",
+                    onClick = onOpenLicenses,
+                    modifier = Modifier.testTag("settings_licenses_row")
+                )
+            }
+        }
+
+        item(key = "settings_privacy_card", contentType = "info_card") {
+            ShreySurfaceCard(
+                tone = ShreyCardTone.Tonal,
+                contentPadding = PaddingValues(16.dp),
+                modifier = Modifier.testTag("settings_privacy_summary_card")
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Shield,
+                        contentDescription = null,
+                        tint = palette.textSecondary
+                    )
+                    ShreySectionHeader(title = "Privacy & Responsible Use")
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "Shrey is completely local-first with no accounts, analytics, or remote tracking. Only download media you own, have permission to save, or are permitted to access for offline personal use.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.textSecondary
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -510,159 +747,4 @@ private fun SettingSubLabel(text: String) {
         style = MaterialTheme.typography.labelMedium,
         color = ShreyThemeTokens.palette.textSecondary
     )
-}
-
-@Composable
-private fun SettingPillChip(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit
-) {
-    val palette = ShreyThemeTokens.palette
-    Box(
-        modifier = Modifier
-            .defaultMinSize(minHeight = 34.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(if (selected) palette.accentSolid else palette.pillSelectedFill)
-            .border(
-                0.75.dp,
-                if (selected) Color.Transparent else palette.glassBorderTop,
-                RoundedCornerShape(10.dp)
-            )
-            .clickable(onClick = onClick)
-            .padding(horizontal = 11.dp, vertical = 6.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium.copy(
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-            ),
-            color = if (selected) palette.accentOnSolid else palette.textSecondary,
-            maxLines = 1,
-            softWrap = false
-        )
-    }
-}
-
-@Composable
-private fun SettingToggleRow(
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-    testTag: String
-) {
-    val palette = ShreyThemeTokens.palette
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = 50.dp)
-            .padding(vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmall,
-                color = palette.textPrimary
-            )
-            Spacer(Modifier.height(1.dp))
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = palette.textTertiary
-            )
-        }
-        Spacer(Modifier.width(12.dp))
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            modifier = Modifier.testTag(testTag),
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = palette.accentOnSolid,
-                checkedTrackColor = palette.accentSolid,
-                uncheckedThumbColor = palette.textSecondary,
-                uncheckedTrackColor = palette.progressTrack
-            )
-        )
-    }
-}
-
-@Composable
-private fun DiagnosticRow(label: String, value: String) {
-    val palette = ShreyThemeTokens.palette
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodySmall,
-            color = palette.textSecondary,
-            modifier = Modifier.weight(0.42f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        Text(
-            text = value,
-            style = MaterialTheme.typography.labelSmall,
-            color = palette.textPrimary,
-            textAlign = TextAlign.End,
-            modifier = Modifier.weight(0.58f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
-}
-
-@Composable
-private fun NavigationRow(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-    onClick: () -> Unit,
-    testTag: String
-) {
-    val palette = ShreyThemeTokens.palette
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = 52.dp)
-            .clickable(onClick = onClick)
-            .testTag(testTag)
-            .padding(vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = palette.textPrimary,
-            modifier = Modifier.size(19.dp)
-        )
-        Spacer(Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmall,
-                color = palette.textPrimary
-            )
-            Spacer(Modifier.height(1.dp))
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = palette.textTertiary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-        Icon(
-            imageVector = Icons.AutoMirrored.Outlined.KeyboardArrowRight,
-            contentDescription = null,
-            tint = palette.textTertiary,
-            modifier = Modifier.size(20.dp)
-        )
-    }
 }

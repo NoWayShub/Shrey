@@ -22,6 +22,60 @@ object ErrorTranslator {
         return translateMessage(rawMessage = rawMessage, throwable = throwable)
     }
 
+    fun translateCollectionError(
+        rawMessage: String,
+        isDynamicMix: Boolean = false,
+        throwable: Throwable? = null
+    ): ShreyError {
+        if (throwable is ShreyError) return throwable
+        val combined = buildString {
+            if (rawMessage.isNotBlank()) append(rawMessage)
+            throwable?.message?.takeIf { it.isNotBlank() && !rawMessage.contains(it) }?.let {
+                if (isNotEmpty()) append("\n")
+                append(it)
+            }
+        }
+        val lower = combined.lowercase()
+        val redacted = Formatters.redactTechnicalDiagnostics(combined)
+
+        val isUnviewableMixError = lower.contains("this playlist type is unviewable") ||
+            lower.contains("you cannot view a list") ||
+            lower.contains("unable to recognize playlist") ||
+            (isDynamicMix && (
+                lower.contains("playlist does not exist") ||
+                    lower.contains("empty collection response") ||
+                    lower.contains("returned no videos") ||
+                    lower.contains("collection extractor returned empty") ||
+                    lower.contains("non-json metadata") ||
+                    lower.contains("does not exist")
+                ))
+
+        if (isUnviewableMixError) {
+            return ShreyError.PlaylistUnavailable(
+                title = "YouTube Mix can't be listed",
+                userMessage = "YouTube auto-generated Mixes (RD...) are personalized queues that YouTube doesn't expose as standalone static playlists.",
+                actionHint = "Paste a video link from the Mix (including ?v=...), or open a standard public playlist instead.",
+                details = redacted
+            )
+        }
+
+        val translated = translateMessage(combined, throwable)
+        if (translated !is ShreyError.ExtractorFailure) {
+            return translated
+        }
+
+        if (isDynamicMix) {
+            return ShreyError.PlaylistUnavailable(
+                title = "YouTube Mix unavailable",
+                userMessage = "YouTube didn't return a public track list for this dynamic Mix link.",
+                actionHint = "Try pasting an individual video link from the Mix, or a standard YouTube playlist.",
+                details = redacted
+            )
+        }
+
+        return translated
+    }
+
     fun translateMessage(rawMessage: String, throwable: Throwable? = null): ShreyError {
         val lower = rawMessage.lowercase()
         val redacted = Formatters.redactTechnicalDiagnostics(rawMessage)
@@ -71,6 +125,32 @@ object ErrorTranslator {
                 lower.contains("playready") ||
                 (lower.contains("protected") && lower.contains("encrypted")) -> {
                 ShreyError.ContentInaccessible(redacted)
+            }
+
+            lower.contains("this playlist type is unviewable") ||
+                lower.contains("you cannot view a list") -> {
+                ShreyError.PlaylistUnavailable(
+                    title = "YouTube Mix can't be listed",
+                    userMessage = "YouTube auto-generated Mixes and dynamic queues aren't exposed as standalone public playlists.",
+                    actionHint = "Paste an individual video link or a standard public playlist link instead.",
+                    details = redacted
+                )
+            }
+
+            lower.contains("the playlist does not exist") ||
+                lower.contains("playlist does not exist") ||
+                lower.contains("playlist is unavailable") ||
+                lower.contains("playlist is private") ||
+                lower.contains("playlist is empty") ||
+                lower.contains("playlist returned no videos") ||
+                lower.contains("empty collection response") ||
+                lower.contains("collection extractor returned empty") -> {
+                ShreyError.PlaylistUnavailable(
+                    title = "Playlist unavailable",
+                    userMessage = "This playlist is private, unavailable, or doesn't contain any public videos.",
+                    actionHint = "Verify the playlist is public, or paste an individual video link instead.",
+                    details = redacted
+                )
             }
 
             lower.contains("sign in to confirm") ||

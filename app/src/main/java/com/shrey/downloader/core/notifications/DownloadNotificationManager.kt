@@ -85,7 +85,9 @@ class DownloadNotificationManager(private val context: Context) {
             progress.stage == DownloadStage.PREPARING ||
             progress.stage == DownloadStage.EXTRACTING ||
             progress.stage == DownloadStage.MERGING ||
-            progress.stage == DownloadStage.CONVERTING
+            progress.stage == DownloadStage.CONVERTING ||
+            progress.stage == DownloadStage.SAVING ||
+            (progress.stage == DownloadStage.DOWNLOADING && pct <= 0 && (progress.downloadedBytes ?: 0L) <= 0L)
 
         val contentText = buildString {
             append(progress.message ?: progress.stage.label)

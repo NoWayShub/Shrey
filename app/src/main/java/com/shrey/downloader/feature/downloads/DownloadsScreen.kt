@@ -1,21 +1,22 @@
 package com.shrey.downloader.feature.downloads
 
+import android.app.Activity
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -27,18 +28,22 @@ import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
-import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,19 +53,25 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import com.shrey.downloader.core.design.ShreyCardTone
+import com.shrey.downloader.core.design.ShreyElevation
 import com.shrey.downloader.core.design.ShreyEmptyState
-import com.shrey.downloader.core.design.ShreyGlassButton
-import com.shrey.downloader.core.design.ShreyGlassCard
-import com.shrey.downloader.core.design.ShreyGlassIconButton
+import com.shrey.downloader.core.design.ShreyFrostedHeaderLayout
+import com.shrey.downloader.core.design.ShreyIconButton
 import com.shrey.downloader.core.design.ShreyProgressBar
+import com.shrey.downloader.core.design.ShreySecondaryButton
+import com.shrey.downloader.core.design.ShreySectionHeader
+import com.shrey.downloader.core.design.ShreyStatusPill
+import com.shrey.downloader.core.design.ShreySurfaceCard
 import com.shrey.downloader.core.design.ShreyThemeTokens
-import com.shrey.downloader.core.design.ShreyTopGradualBlurContainer
+import com.shrey.downloader.core.design.rememberSizedImageRequest
+import com.shrey.downloader.core.storage.PendingSystemDeleteRequest
 import com.shrey.downloader.core.utilities.Formatters
 import com.shrey.downloader.domain.model.BatchItem
 import com.shrey.downloader.domain.model.DownloadItem
@@ -72,23 +83,62 @@ import kotlin.math.roundToInt
 @Composable
 fun DownloadsScreen(
     viewModel: DownloadsViewModel,
+    onGoHome: () -> Unit = {},
     contentBottomPadding: PaddingValues? = null,
     modifier: Modifier = Modifier
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val feedbackMessage by viewModel.feedbackMessage.collectAsStateWithLifecycle()
+    val pendingSystemDelete by viewModel.pendingSystemDelete.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val effectiveBottomPadding = contentBottomPadding ?: LocalShreyBottomBarPadding.current
+
+    var activeSystemDelete by remember { mutableStateOf<PendingSystemDeleteRequest?>(null) }
+    val systemDeleteLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { activityResult ->
+        val launched = activeSystemDelete
+        activeSystemDelete = null
+        if (launched != null) {
+            viewModel.onSystemDeleteApprovalResult(
+                downloadId = launched.downloadId,
+                approved = activityResult.resultCode == Activity.RESULT_OK,
+                requiresReDeleteAfterGrant = launched.requiresReDeleteAfterGrant
+            )
+        }
+    }
+
+    LaunchedEffect(pendingSystemDelete) {
+        val request = pendingSystemDelete ?: return@LaunchedEffect
+        viewModel.consumePendingSystemDelete()
+        activeSystemDelete = request
+        runCatching {
+            systemDeleteLauncher.launch(IntentSenderRequest.Builder(request.intentSender).build())
+        }.onFailure {
+            activeSystemDelete = null
+            viewModel.onSystemDeleteLaunchFailed(
+                "Could not open Android deletion confirmation dialog. Delete this file from your Files or Gallery app."
+            )
+        }
+    }
+
+    LaunchedEffect(feedbackMessage) {
+        val msg = feedbackMessage ?: return@LaunchedEffect
+        Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+        viewModel.consumeFeedbackMessage()
+    }
 
     DownloadsScreenContent(
         state = state,
         onCancel = viewModel::cancelDownload,
         onRetry = viewModel::retryDownload,
         onRemoveHistory = viewModel::removeFromHistory,
+        onClearHistory = viewModel::clearHistory,
         onDeleteFile = viewModel::deleteFileAndHistory,
         onOpenFile = { item ->
             val uri = item.destinationUri
             if (uri.isNullOrBlank()) {
-                Toast.makeText(context, "File URI unavailable", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "File is no longer available", Toast.LENGTH_SHORT).show()
             } else {
                 runCatching {
                     context.startActivity(viewModel.storagePublisher.buildOpenIntent(uri, item.mimeType))
@@ -109,6 +159,7 @@ fun DownloadsScreen(
                 }
             }
         },
+        onGoHome = onGoHome,
         contentBottomPadding = effectiveBottomPadding,
         onPauseBatch = viewModel::pauseBatch,
         onResumeBatch = viewModel::resumeBatch,
@@ -121,7 +172,7 @@ fun DownloadsScreen(
         onOpenBatchItem = { item ->
             val uri = item.destinationUri
             if (uri.isNullOrBlank()) {
-                Toast.makeText(context, "File URI unavailable", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "File is no longer available", Toast.LENGTH_SHORT).show()
             } else {
                 runCatching {
                     context.startActivity(viewModel.storagePublisher.buildOpenIntent(uri, item.mimeType))
@@ -157,6 +208,7 @@ fun DownloadsScreenContent(
     onShareFile: (DownloadItem) -> Unit,
     contentBottomPadding: PaddingValues,
     modifier: Modifier = Modifier,
+    onGoHome: () -> Unit = {},
     onPauseBatch: (String) -> Unit = {},
     onResumeBatch: (String) -> Unit = {},
     onStopBatchDiscovery: (String) -> Unit = {},
@@ -166,42 +218,24 @@ fun DownloadsScreenContent(
     onCancelBatchItem: (String, String) -> Unit = { _, _ -> },
     onRetryBatchItem: (String, String) -> Unit = { _, _ -> },
     onOpenBatchItem: (BatchItem) -> Unit = {},
-    onShareBatchItem: (BatchItem) -> Unit = {}
+    onShareBatchItem: (BatchItem) -> Unit = {},
+    onClearHistory: () -> Unit = {}
 ) {
     val palette = ShreyThemeTokens.palette
-    val density = LocalDensity.current
-    val statusBarTop = with(density) { WindowInsets.statusBars.getTop(this).toDp() }
     val listState = rememberLazyListState()
-    val topBlurProgress by remember {
-        derivedStateOf {
-            if (listState.firstVisibleItemIndex > 0) 1f
-            else (listState.firstVisibleItemScrollOffset / 72f).coerceIn(0f, 1f)
-        }
-    }
     var confirmDeleteItem by remember { mutableStateOf<DownloadItem?>(null) }
-    var technicalErrorItem by remember { mutableStateOf<DownloadItem?>(null) }
 
-    ShreyTopGradualBlurContainer(
-        scrollProgress = topBlurProgress,
-        scrollOffsetProvider = { listState.firstVisibleItemIndex * 100_000 + listState.firstVisibleItemScrollOffset },
-        modifier = modifier
-    ) {
-        LazyColumn(
-            state = listState,
-            modifier = Modifier
-                .fillMaxSize()
-                .widthIn(max = 640.dp)
-                .testTag("downloads_list"),
-            contentPadding = PaddingValues(
-                start = 20.dp,
-                end = 20.dp,
-                top = statusBarTop + 16.dp,
-                bottom = rememberShreyBottomScrollClearance(contentBottomPadding)
-            ),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            item {
-                Column {
+    ShreyFrostedHeaderLayout(
+        listState = listState,
+        estimatedHeaderHeight = 76.dp,
+        modifier = modifier,
+        headerContent = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Downloads",
                         style = MaterialTheme.typography.headlineMedium,
@@ -212,27 +246,70 @@ fun DownloadsScreenContent(
                         text = if (state.inProgressCount > 0) {
                             "${state.inProgressCount} transfer${if (state.inProgressCount == 1) "" else "s"} in progress"
                         } else {
-                            "Local queue & transfer history"
+                            "Active transfers, queues & recent activity"
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = palette.textSecondary
                     )
                 }
+
+                if (state.hasClearableHistory) {
+                    Spacer(Modifier.width(12.dp))
+                    ShreySecondaryButton(
+                        text = "Clear History",
+                        onClick = onClearHistory,
+                        containerColor = palette.surfacePrimary,
+                        contentColor = palette.textSecondary,
+                        height = 38.dp,
+                        horizontalPadding = 12.dp,
+                        modifier = Modifier.testTag("downloads_clear_history_button")
+                    )
+                }
             }
+        }
+    ) { topContentPadding ->
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 640.dp)
+                .testTag("downloads_list"),
+            contentPadding = PaddingValues(
+                start = 20.dp,
+                end = 20.dp,
+                top = topContentPadding,
+                bottom = rememberShreyBottomScrollClearance(contentBottomPadding)
+            ),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
 
             if (state.isEmpty) {
-                item {
+                item(key = "downloads_empty", contentType = "empty") {
                     ShreyEmptyState(
                         icon = Icons.Outlined.Download,
                         title = "No downloads yet",
-                        body = "Analyze a video, playlist, or channel link on Home and choose Download to see live progress, batch queues, and history here.",
-                        modifier = Modifier.testTag("downloads_empty_state")
+                        body = "Paste a video, playlist, or channel link on Home to start saving media directly to your device.",
+                        actionLabel = "Go to Home",
+                        actionIcon = Icons.Outlined.Home,
+                        onAction = onGoHome,
+                        modifier = Modifier
+                            .padding(top = 24.dp)
+                            .testTag("downloads_empty_state")
                     )
                 }
             } else {
                 if (state.batches.isNotEmpty()) {
-                    item { SectionLabel("Playlists & Channels") }
-                    items(state.batches, key = { it.batch.batchId }) { batchWithItems ->
+                    item(key = "downloads_batches_header", contentType = "section_header") {
+                        ShreySectionHeader(
+                            title = "Playlists & Channels",
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                    }
+                    items(
+                        items = state.batches,
+                        key = { it.batch.batchId },
+                        contentType = { "batch_card" }
+                    ) { batchWithItems ->
                         val batchId = batchWithItems.batch.batchId
                         BatchDownloadCard(
                             batchWithItems = batchWithItems,
@@ -251,65 +328,81 @@ fun DownloadsScreenContent(
                 }
 
                 if (state.active.isNotEmpty()) {
-                    item { SectionLabel("Active") }
-                    items(state.active, key = { it.id }) { item ->
-                        DownloadJobCard(
+                    item(key = "downloads_active_header", contentType = "section_header") {
+                        ShreySectionHeader(
+                            title = "In Progress",
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                    }
+                    items(
+                        items = state.active,
+                        key = { it.id },
+                        contentType = { "active_card" }
+                    ) { item ->
+                        ActiveOrQueuedDownloadCard(
                             item = item,
-                            onCancel = { onCancel(item.id) },
-                            onRetry = { onRetry(item.id) },
-                            onOpen = { onOpenFile(item) },
-                            onShare = { onShareFile(item) },
-                            onRemoveHistory = { onRemoveHistory(item.id) },
-                            onRequestDeleteFile = { confirmDeleteItem = item },
-                            onViewTechnicalDetails = { technicalErrorItem = item }
+                            onCancel = { onCancel(item.id) }
                         )
                     }
                 }
 
                 if (state.queued.isNotEmpty()) {
-                    item { SectionLabel("Queued") }
-                    items(state.queued, key = { it.id }) { item ->
-                        DownloadJobCard(
-                            item = item,
-                            onCancel = { onCancel(item.id) },
-                            onRetry = { onRetry(item.id) },
-                            onOpen = { onOpenFile(item) },
-                            onShare = { onShareFile(item) },
-                            onRemoveHistory = { onRemoveHistory(item.id) },
-                            onRequestDeleteFile = { confirmDeleteItem = item },
-                            onViewTechnicalDetails = { technicalErrorItem = item }
+                    item(key = "downloads_queued_header", contentType = "section_header") {
+                        ShreySectionHeader(
+                            title = "Queued",
+                            modifier = Modifier.padding(top = 4.dp)
                         )
                     }
-                }
-
-                if (state.completed.isNotEmpty()) {
-                    item { SectionLabel("Completed") }
-                    items(state.completed, key = { it.id }) { item ->
-                        DownloadJobCard(
+                    items(
+                        items = state.queued,
+                        key = { it.id },
+                        contentType = { "queued_card" }
+                    ) { item ->
+                        ActiveOrQueuedDownloadCard(
                             item = item,
-                            onCancel = { onCancel(item.id) },
-                            onRetry = { onRetry(item.id) },
-                            onOpen = { onOpenFile(item) },
-                            onShare = { onShareFile(item) },
-                            onRemoveHistory = { onRemoveHistory(item.id) },
-                            onRequestDeleteFile = { confirmDeleteItem = item },
-                            onViewTechnicalDetails = { technicalErrorItem = item }
+                            onCancel = { onCancel(item.id) }
                         )
                     }
                 }
 
                 if (state.failed.isNotEmpty()) {
-                    item { SectionLabel("Failed & Cancelled") }
-                    items(state.failed, key = { it.id }) { item ->
-                        DownloadJobCard(
+                    item(key = "downloads_failed_header", contentType = "section_header") {
+                        ShreySectionHeader(
+                            title = "Needs Attention",
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                    }
+                    items(
+                        items = state.failed,
+                        key = { it.id },
+                        contentType = { "failed_card" }
+                    ) { item ->
+                        FailedDownloadCard(
                             item = item,
-                            onCancel = { onCancel(item.id) },
                             onRetry = { onRetry(item.id) },
+                            onRemoveHistory = { onRemoveHistory(item.id) }
+                        )
+                    }
+                }
+
+                if (state.completed.isNotEmpty()) {
+                    item(key = "downloads_completed_header", contentType = "section_header") {
+                        ShreySectionHeader(
+                            title = "Completed",
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                    }
+                    items(
+                        items = state.completed,
+                        key = { it.id },
+                        contentType = { "completed_card" }
+                    ) { item ->
+                        CompletedDownloadCard(
+                            item = item,
                             onOpen = { onOpenFile(item) },
                             onShare = { onShareFile(item) },
                             onRemoveHistory = { onRemoveHistory(item.id) },
-                            onRequestDeleteFile = { confirmDeleteItem = item },
-                            onViewTechnicalDetails = { technicalErrorItem = item }
+                            onRequestDeleteFile = { confirmDeleteItem = item }
                         )
                     }
                 }
@@ -320,10 +413,13 @@ fun DownloadsScreenContent(
     confirmDeleteItem?.let { target ->
         AlertDialog(
             onDismissRequest = { confirmDeleteItem = null },
+            containerColor = palette.surfaceElevated,
+            titleContentColor = palette.textPrimary,
+            textContentColor = palette.textSecondary,
             title = { Text("Delete file from device?") },
             text = {
                 Text(
-                    "This permanently deletes \"${target.outputDisplayName ?: target.title}\" from device storage as well as removing it from Shrey history."
+                    "This permanently deletes \"${target.outputDisplayName ?: target.title}\" from device storage and removes it from both Downloads and Library. Removing from Downloads history alone keeps the file in Library."
                 )
             },
             confirmButton = {
@@ -331,32 +427,15 @@ fun DownloadsScreenContent(
                     onClick = {
                         onDeleteFile(target.id)
                         confirmDeleteItem = null
-                    }
+                    },
+                    modifier = Modifier.testTag("confirm_delete_file_button")
                 ) {
                     Text("Delete File", color = palette.statusError)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { confirmDeleteItem = null }) {
-                    Text("Cancel")
-                }
-            }
-        )
-    }
-
-    technicalErrorItem?.let { target ->
-        AlertDialog(
-            onDismissRequest = { technicalErrorItem = null },
-            title = { Text("Technical Details") },
-            text = {
-                Text(
-                    text = target.technicalError ?: target.lastError ?: "No additional diagnostics recorded.",
-                    style = MaterialTheme.typography.labelSmall
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = { technicalErrorItem = null }) {
-                    Text("Close")
+                    Text("Cancel", color = palette.textSecondary)
                 }
             }
         )
@@ -364,69 +443,38 @@ fun DownloadsScreenContent(
 }
 
 @Composable
-private fun SectionLabel(text: String) {
-    Text(
-        text = text.uppercase(),
-        style = MaterialTheme.typography.labelSmall,
-        color = ShreyThemeTokens.palette.textTertiary,
-        modifier = Modifier.padding(top = 6.dp, start = 4.dp)
-    )
-}
-
-@Composable
-private fun DownloadJobCard(
+private fun ActiveOrQueuedDownloadCard(
     item: DownloadItem,
-    onCancel: () -> Unit,
-    onRetry: () -> Unit,
-    onOpen: () -> Unit,
-    onShare: () -> Unit,
-    onRemoveHistory: () -> Unit,
-    onRequestDeleteFile: () -> Unit,
-    onViewTechnicalDetails: () -> Unit
+    onCancel: () -> Unit
 ) {
     val palette = ShreyThemeTokens.palette
-    val statusColor = when (item.stage) {
-        DownloadStage.COMPLETED -> palette.statusSuccess
-        DownloadStage.FAILED, DownloadStage.INTERRUPTED -> palette.statusError
-        DownloadStage.MERGING, DownloadStage.CONVERTING -> palette.statusWarning
-        else -> palette.textSecondary
+    val isActive = item.stage.isActive
+    val (stageLabel, stageFg, stageBg) = when (item.stage) {
+        DownloadStage.MERGING, DownloadStage.CONVERTING ->
+            Triple(item.stage.label, palette.statusWarning, palette.statusWarningSoft)
+        DownloadStage.QUEUED ->
+            Triple("Queued", palette.textSecondary, palette.surfaceTinted)
+        else ->
+            Triple(item.stage.label, palette.accent, palette.accentSoft)
     }
 
-    ShreyGlassCard(
-        elevated = item.stage.isActive,
-        contentPadding = PaddingValues(14.dp),
+    ShreySurfaceCard(
+        tone = ShreyCardTone.Elevated,
+        elevation = if (isActive) ShreyElevation.raised else ShreyElevation.card,
+        borderColorOverride = if (isActive) palette.accentBorder else null,
+        contentPadding = PaddingValues(15.dp),
         modifier = Modifier.testTag("download_card_${item.id}")
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(
-                modifier = Modifier
-                    .size(width = 74.dp, height = 54.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(palette.backgroundSecondary),
-                contentAlignment = Alignment.Center
-            ) {
-                if (!item.thumbnailUrl.isNullOrBlank()) {
-                    AsyncImage(
-                        model = item.thumbnailUrl,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.Outlined.Movie,
-                        contentDescription = null,
-                        tint = palette.textTertiary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
-
+            DownloadThumbnail(
+                thumbnailUrl = item.thumbnailUrl,
+                widthDp = 78,
+                heightDp = 54
+            )
             Spacer(Modifier.width(12.dp))
-
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = item.title,
@@ -435,283 +483,389 @@ private fun DownloadJobCard(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
-                Spacer(Modifier.height(3.dp))
-                Text(
-                    text = "${item.qualityLabel} · ${item.outputContainer.uppercase()}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = palette.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(Modifier.height(3.dp))
-                Text(
-                    text = buildStatusSummary(item),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = statusColor,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ShreyStatusPill(
+                        text = stageLabel,
+                        textColor = stageFg,
+                        backgroundColor = stageBg
+                    )
+                    Text(
+                        text = "${item.qualityLabel} · ${item.outputContainer.uppercase()}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                }
             }
         }
 
-        if (item.stage.isActive) {
-            Spacer(Modifier.height(12.dp))
+        if (isActive) {
+            val hasDeterminateProgress = item.stage == DownloadStage.DOWNLOADING &&
+                (item.progressPercent > 0f || (item.downloadedBytes ?: 0L) > 0L)
+            val isIndeterminate = !hasDeterminateProgress
+
+            Spacer(Modifier.height(14.dp))
             ShreyProgressBar(
-                progressFraction = item.progressPercent / 100f,
-                indeterminate = item.stage == DownloadStage.PREPARING ||
-                    item.stage == DownloadStage.EXTRACTING
+                progressFraction = if (hasDeterminateProgress) {
+                    (item.progressPercent / 100f).coerceIn(0f, 1f)
+                } else {
+                    0f
+                },
+                indeterminate = isIndeterminate
             )
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "${item.progressPercent.roundToInt()}%",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = palette.textPrimary
-                )
-                val telemetry = buildList {
-                    item.speedText?.let { add(it) }
-                    Formatters.formatEta(item.etaSeconds)?.let { add("ETA $it") }
-                    if (item.totalBytes != null) {
-                        add(Formatters.formatBytes(item.totalBytes))
+                val primaryStatusText = if (hasDeterminateProgress) {
+                    "${item.progressPercent.roundToInt()}%"
+                } else {
+                    when (item.stage) {
+                        DownloadStage.PREPARING -> "Preparing…"
+                        DownloadStage.EXTRACTING -> "Extracting streams…"
+                        DownloadStage.DOWNLOADING -> "Starting download…"
+                        DownloadStage.MERGING -> "Merging video & audio…"
+                        DownloadStage.CONVERTING -> "Converting audio…"
+                        DownloadStage.SAVING -> "Saving to device…"
+                        else -> item.stage.label
                     }
-                }.joinToString(" · ")
+                }
                 Text(
-                    text = telemetry.ifBlank { item.stage.label },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = palette.textSecondary
+                    text = primaryStatusText,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = if (hasDeterminateProgress) FontWeight.SemiBold else FontWeight.Medium
+                    ),
+                    color = if (hasDeterminateProgress) palette.textPrimary else palette.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
                 )
+
+                if (hasDeterminateProgress) {
+                    Spacer(Modifier.width(12.dp))
+                    val telemetry = buildList {
+                        val total = item.totalBytes
+                        val downloaded = item.downloadedBytes ?: 0L
+                        if (total != null && total > 0L) {
+                            if (downloaded > 0L && downloaded <= total) {
+                                add("${Formatters.formatBytes(downloaded)} / ${Formatters.formatBytes(total)}")
+                            } else {
+                                add(Formatters.formatBytes(total))
+                            }
+                        } else if (downloaded > 0L) {
+                            add(Formatters.formatBytes(downloaded))
+                        }
+                        item.speedText?.takeIf { it.isNotBlank() }?.let { add(it) }
+                        Formatters.formatEta(item.etaSeconds)?.let { add("ETA $it") }
+                    }.joinToString(" · ")
+
+                    if (telemetry.isNotBlank()) {
+                        Text(
+                            text = telemetry,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             }
         }
 
         Spacer(Modifier.height(12.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End
+        ) {
+            ShreySecondaryButton(
+                text = if (item.stage == DownloadStage.QUEUED) "Remove" else "Cancel",
+                leadingIcon = Icons.Outlined.Close,
+                contentColor = palette.statusError,
+                containerColor = palette.statusErrorSoft,
+                onClick = onCancel,
+                height = 38.dp,
+                horizontalPadding = 14.dp,
+                modifier = Modifier.testTag("cancel_download_${item.id}")
+            )
+        }
+    }
+}
 
-        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-            val fontScale = LocalDensity.current.fontScale
-            val useStackedActions = maxWidth < 276.dp || fontScale > 1.15f
+@Composable
+private fun CompletedDownloadCard(
+    item: DownloadItem,
+    onOpen: () -> Unit,
+    onShare: () -> Unit,
+    onRemoveHistory: () -> Unit,
+    onRequestDeleteFile: () -> Unit
+) {
+    val palette = ShreyThemeTokens.palette
+    var menuExpanded by remember { mutableStateOf(false) }
 
-            when {
-                item.stage.isActive || item.stage == DownloadStage.QUEUED -> {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        ShreyGlassButton(
-                            text = if (item.stage == DownloadStage.QUEUED) "Remove" else "Cancel",
-                            leadingIcon = Icons.Outlined.Close,
-                            contentColor = palette.statusError,
-                            onClick = onCancel,
-                            height = 44.dp,
-                            horizontalPadding = 14.dp,
-                            modifier = Modifier.testTag("cancel_download_${item.id}")
-                        )
-                    }
+    ShreySurfaceCard(
+        tone = ShreyCardTone.Elevated,
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+        onClick = onOpen,
+        modifier = Modifier.testTag("download_card_${item.id}")
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            DownloadThumbnail(
+                thumbnailUrl = item.thumbnailUrl,
+                widthDp = 76,
+                heightDp = 52
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = item.outputDisplayName ?: item.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = palette.textPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(3.dp))
+                val meta = buildList {
+                    add(item.outputContainer.uppercase())
+                    item.totalBytes?.let { add(Formatters.formatBytes(it)) }
+                }.joinToString(" · ")
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ShreyStatusPill(
+                        text = "Saved",
+                        textColor = palette.statusSuccess,
+                        backgroundColor = palette.statusSuccessSoft
+                    )
+                    Text(
+                        text = meta,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
+            }
 
-                item.stage == DownloadStage.COMPLETED -> {
-                    if (useStackedActions) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                ShreyGlassButton(
-                                    text = "Open",
-                                    leadingIcon = Icons.AutoMirrored.Outlined.OpenInNew,
-                                    onClick = onOpen,
-                                    height = 44.dp,
-                                    horizontalPadding = 12.dp,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("download_open_${item.id}")
-                                )
-                                ShreyGlassButton(
-                                    text = "Share",
-                                    leadingIcon = Icons.Outlined.Share,
-                                    onClick = onShare,
-                                    height = 44.dp,
-                                    horizontalPadding = 12.dp,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("download_share_${item.id}")
-                                )
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                ShreyGlassButton(
-                                    text = "Hide",
-                                    leadingIcon = Icons.Outlined.VisibilityOff,
-                                    onClick = onRemoveHistory,
-                                    contentColor = palette.textSecondary,
-                                    height = 42.dp,
-                                    horizontalPadding = 12.dp,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("download_hide_${item.id}")
-                                )
-                                ShreyGlassButton(
-                                    text = "Delete",
-                                    leadingIcon = Icons.Outlined.DeleteOutline,
-                                    contentColor = palette.statusError,
-                                    onClick = onRequestDeleteFile,
-                                    height = 42.dp,
-                                    horizontalPadding = 12.dp,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("download_delete_${item.id}")
-                                )
-                            }
-                        }
-                    } else {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            ShreyGlassButton(
-                                text = "Open",
-                                leadingIcon = Icons.AutoMirrored.Outlined.OpenInNew,
-                                onClick = onOpen,
-                                height = 44.dp,
-                                horizontalPadding = 10.dp,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("download_open_${item.id}")
-                            )
-                            ShreyGlassButton(
-                                text = "Share",
-                                leadingIcon = Icons.Outlined.Share,
-                                onClick = onShare,
-                                height = 44.dp,
-                                horizontalPadding = 10.dp,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("download_share_${item.id}")
-                            )
-                            ShreyGlassIconButton(
-                                icon = Icons.Outlined.VisibilityOff,
-                                contentDescription = "Hide from history",
-                                onClick = onRemoveHistory,
-                                contentColor = palette.textSecondary,
-                                size = 44.dp,
-                                modifier = Modifier.testTag("download_hide_${item.id}")
-                            )
-                            ShreyGlassIconButton(
-                                icon = Icons.Outlined.DeleteOutline,
-                                contentDescription = "Delete file",
-                                onClick = onRequestDeleteFile,
-                                contentColor = palette.statusError,
-                                size = 44.dp,
-                                modifier = Modifier.testTag("download_delete_${item.id}")
-                            )
-                        }
-                    }
-                }
+            Spacer(Modifier.width(6.dp))
 
-                else -> {
-                    if (useStackedActions) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            ShreyGlassButton(
-                                text = "Retry",
-                                leadingIcon = Icons.Outlined.Refresh,
-                                onClick = onRetry,
-                                height = 44.dp,
-                                horizontalPadding = 12.dp,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("download_retry_${item.id}")
+            ShreyIconButton(
+                icon = Icons.Outlined.Share,
+                contentDescription = "Share ${item.title}",
+                onClick = onShare,
+                containerColor = palette.surfaceTinted,
+                size = 40.dp,
+                modifier = Modifier.testTag("download_share_${item.id}")
+            )
+
+            Box {
+                ShreyIconButton(
+                    icon = Icons.Outlined.MoreVert,
+                    contentDescription = "More options for ${item.title}",
+                    onClick = { menuExpanded = true },
+                    containerColor = palette.surfacePrimary,
+                    size = 40.dp,
+                    modifier = Modifier.testTag("download_menu_${item.id}")
+                )
+
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                    containerColor = palette.surfaceElevated
+                ) {
+                    DropdownMenuItem(
+                        text = { Text("Open", color = palette.textPrimary) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                                contentDescription = null,
+                                tint = palette.textPrimary,
+                                modifier = Modifier.size(18.dp)
                             )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                if (!item.technicalError.isNullOrBlank()) {
-                                    ShreyGlassButton(
-                                        text = "Details",
-                                        leadingIcon = Icons.Outlined.Info,
-                                        contentColor = palette.textSecondary,
-                                        onClick = onViewTechnicalDetails,
-                                        height = 42.dp,
-                                        horizontalPadding = 12.dp,
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("download_details_${item.id}")
-                                    )
-                                }
-                                ShreyGlassButton(
-                                    text = "Remove",
-                                    leadingIcon = Icons.Outlined.Close,
-                                    contentColor = palette.textSecondary,
-                                    onClick = onRemoveHistory,
-                                    height = 42.dp,
-                                    horizontalPadding = 12.dp,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("download_remove_${item.id}")
-                                )
-                            }
-                        }
-                    } else {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            ShreyGlassButton(
-                                text = "Retry",
-                                leadingIcon = Icons.Outlined.Refresh,
-                                onClick = onRetry,
-                                height = 44.dp,
-                                horizontalPadding = 12.dp,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("download_retry_${item.id}")
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onOpen()
+                        },
+                        modifier = Modifier.testTag("download_open_${item.id}")
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Remove from History", color = palette.textPrimary) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.VisibilityOff,
+                                contentDescription = null,
+                                tint = palette.textSecondary,
+                                modifier = Modifier.size(18.dp)
                             )
-                            if (!item.technicalError.isNullOrBlank()) {
-                                ShreyGlassIconButton(
-                                    icon = Icons.Outlined.Info,
-                                    contentDescription = "Technical details",
-                                    contentColor = palette.textSecondary,
-                                    onClick = onViewTechnicalDetails,
-                                    size = 44.dp,
-                                    modifier = Modifier.testTag("download_details_${item.id}")
-                                )
-                            }
-                            ShreyGlassIconButton(
-                                icon = Icons.Outlined.Close,
-                                contentDescription = "Remove from history",
-                                contentColor = palette.textSecondary,
-                                onClick = onRemoveHistory,
-                                size = 44.dp,
-                                modifier = Modifier.testTag("download_remove_${item.id}")
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onRemoveHistory()
+                        },
+                        modifier = Modifier.testTag("download_hide_${item.id}")
+                    )
+                    HorizontalDivider(color = palette.divider)
+                    DropdownMenuItem(
+                        text = { Text("Delete File", color = palette.statusError) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Outlined.DeleteOutline,
+                                contentDescription = null,
+                                tint = palette.statusError,
+                                modifier = Modifier.size(18.dp)
                             )
-                        }
-                    }
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            onRequestDeleteFile()
+                        },
+                        modifier = Modifier.testTag("download_delete_${item.id}")
+                    )
                 }
             }
         }
     }
 }
 
-private fun buildStatusSummary(item: DownloadItem): String {
-    return when (item.stage) {
-        DownloadStage.COMPLETED -> {
-            val size = item.totalBytes?.let { Formatters.formatBytes(it) }
-            if (size != null) "Saved · $size" else "Saved to device"
+@Composable
+private fun FailedDownloadCard(
+    item: DownloadItem,
+    onRetry: () -> Unit,
+    onRemoveHistory: () -> Unit
+) {
+    val palette = ShreyThemeTokens.palette
+    val friendlyError = remember(item.lastError, item.statusMessage, item.stage) {
+        humanizeDownloadError(item.lastError ?: item.statusMessage, item.stage)
+    }
+
+    ShreySurfaceCard(
+        tone = ShreyCardTone.Elevated,
+        borderColorOverride = palette.statusError.copy(alpha = 0.25f),
+        contentPadding = PaddingValues(15.dp),
+        modifier = Modifier.testTag("download_card_${item.id}")
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            DownloadThumbnail(
+                thumbnailUrl = item.thumbnailUrl,
+                widthDp = 72,
+                heightDp = 50
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = item.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = palette.textPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = friendlyError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.statusError,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
-        DownloadStage.FAILED, DownloadStage.INTERRUPTED -> {
-            item.lastError ?: item.statusMessage ?: item.stage.label
+
+        Spacer(Modifier.height(12.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            ShreySecondaryButton(
+                text = "Retry",
+                leadingIcon = Icons.Outlined.Refresh,
+                contentColor = palette.accent,
+                containerColor = palette.accentSoft,
+                onClick = onRetry,
+                height = 40.dp,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("download_retry_${item.id}")
+            )
+            ShreySecondaryButton(
+                text = "Remove",
+                leadingIcon = Icons.Outlined.Close,
+                contentColor = palette.textSecondary,
+                onClick = onRemoveHistory,
+                height = 40.dp,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("download_remove_${item.id}")
+            )
         }
-        else -> item.statusMessage ?: item.stage.label
+    }
+}
+
+@Composable
+private fun DownloadThumbnail(
+    thumbnailUrl: String?,
+    widthDp: Int,
+    heightDp: Int
+) {
+    val palette = ShreyThemeTokens.palette
+    val thumbRequest = rememberSizedImageRequest(
+        url = thumbnailUrl,
+        widthDp = widthDp.dp,
+        heightDp = heightDp.dp
+    )
+    Box(
+        modifier = Modifier
+            .size(width = widthDp.dp, height = heightDp.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(palette.surfaceTinted),
+        contentAlignment = Alignment.Center
+    ) {
+        if (thumbRequest != null) {
+            AsyncImage(
+                model = thumbRequest,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Icon(
+                imageVector = Icons.Outlined.Movie,
+                contentDescription = null,
+                tint = palette.textTertiary,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+    }
+}
+
+internal fun humanizeDownloadError(rawMessage: String?, stage: DownloadStage): String {
+    if (stage == DownloadStage.CANCELLED) return "Download cancelled."
+    if (stage == DownloadStage.INTERRUPTED) return "Download was interrupted. Tap Retry to resume."
+    val msg = rawMessage?.trim().orEmpty()
+    if (msg.isBlank()) return "This download couldn't finish. Check your connection and try again."
+    val lower = msg.lowercase()
+    return when {
+        "yt-dlp" in lower || "ffmpeg" in lower || "quickjs" in lower || "ejs" in lower ||
+            "traceback" in lower || "exit code" in lower || "workmanager" in lower ||
+            "exception" in lower -> "This download couldn't be completed. Try another quality or tap Retry."
+        "network" in lower || "timeout" in lower || "unable to resolve" in lower ->
+            "Connection lost during download. Check your internet and tap Retry."
+        "storage" in lower || "enospc" in lower || "no space" in lower ->
+            "Not enough free storage space on this device."
+        else -> msg
     }
 }

@@ -1,10 +1,5 @@
 package com.shrey.downloader.feature.downloads
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -56,11 +51,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
-import com.shrey.downloader.core.design.ShreyGlassButton
-import com.shrey.downloader.core.design.ShreyGlassCard
-import com.shrey.downloader.core.design.ShreyGlassIconButton
+import com.shrey.downloader.core.design.ShreyCardTone
+import com.shrey.downloader.core.design.ShreyElevation
+import com.shrey.downloader.core.design.ShreyExpandableContent
+import com.shrey.downloader.core.design.ShreyIconButton
 import com.shrey.downloader.core.design.ShreyProgressBar
+import com.shrey.downloader.core.design.ShreySecondaryButton
+import com.shrey.downloader.core.design.ShreyStatusPill
+import com.shrey.downloader.core.design.ShreySurfaceCard
 import com.shrey.downloader.core.design.ShreyThemeTokens
+import com.shrey.downloader.core.design.rememberSizedImageRequest
 import com.shrey.downloader.core.utilities.Formatters
 import com.shrey.downloader.domain.model.BatchItem
 import com.shrey.downloader.domain.model.BatchItemStatus
@@ -94,35 +94,44 @@ fun BatchDownloadCard(
     }
     var visibleItemsLimit by remember(batch.batchId) { mutableIntStateOf(20) }
 
-    val statusColor = when (batch.status) {
-        BatchStatus.COMPLETED -> palette.statusSuccess
-        BatchStatus.FAILED, BatchStatus.CANCELLED -> palette.statusError
-        BatchStatus.PAUSED, BatchStatus.COMPLETED_WITH_ERRORS -> palette.statusWarning
-        BatchStatus.ACTIVE, BatchStatus.DISCOVERING -> palette.accentSolid
+    val (statusFg, statusBg) = when (batch.status) {
+        BatchStatus.COMPLETED -> palette.statusSuccess to palette.statusSuccessSoft
+        BatchStatus.FAILED, BatchStatus.CANCELLED -> palette.statusError to palette.statusErrorSoft
+        BatchStatus.PAUSED, BatchStatus.COMPLETED_WITH_ERRORS -> palette.statusWarning to palette.statusWarningSoft
+        BatchStatus.ACTIVE, BatchStatus.DISCOVERING -> palette.accent to palette.accentSoft
     }
 
-    ShreyGlassCard(
-        elevated = batch.status == BatchStatus.ACTIVE,
-        contentPadding = PaddingValues(15.dp),
+    val isActive = batch.status == BatchStatus.ACTIVE || batch.status == BatchStatus.DISCOVERING
+
+    ShreySurfaceCard(
+        tone = ShreyCardTone.Elevated,
+        elevation = if (isActive) ShreyElevation.raised else ShreyElevation.card,
+        borderColorOverride = if (isActive) palette.accentBorder else null,
+        contentPadding = PaddingValues(16.dp),
         modifier = modifier
             .fillMaxWidth()
             .testTag("batch_card_${batch.batchId}")
     ) {
-        // Header Row: Cover + Metadata + Status
+        // Header Row: Cover + Title + Status
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val coverRequest = rememberSizedImageRequest(
+                url = batch.thumbnailUrl,
+                widthDp = 74.dp,
+                heightDp = 54.dp
+            )
             Box(
                 modifier = Modifier
-                    .size(width = 72.dp, height = 54.dp)
+                    .size(width = 74.dp, height = 54.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(palette.backgroundSecondary),
+                    .background(palette.surfaceTinted),
                 contentAlignment = Alignment.Center
             ) {
-                if (!batch.thumbnailUrl.isNullOrBlank()) {
+                if (coverRequest != null) {
                     AsyncImage(
-                        model = batch.thumbnailUrl,
+                        model = coverRequest,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
@@ -151,16 +160,16 @@ fun BatchDownloadCard(
                     Text(
                         text = if (batch.sourceType == MediaSourceType.CHANNEL) "CHANNEL" else "PLAYLIST",
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = palette.accentSolid
+                        color = palette.accent
                     )
-                    Text(
-                        text = "· ${batch.status.label}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = statusColor,
+                    ShreyStatusPill(
+                        text = batch.status.label,
+                        textColor = statusFg,
+                        backgroundColor = statusBg,
                         modifier = Modifier.testTag("batch_status_${batch.batchId}")
                     )
                 }
-                Spacer(Modifier.height(2.dp))
+                Spacer(Modifier.height(4.dp))
                 Text(
                     text = batch.displayName,
                     style = MaterialTheme.typography.titleSmall,
@@ -182,14 +191,14 @@ fun BatchDownloadCard(
             }
         }
 
-        // Separate Discovery Progress Section (for automatic channel discovery batches)
+        // Separate Discovery Progress Section (automatic channel discovery)
         if (batch.isAutoDiscovery || batch.discoveryStatus != DiscoveryStatus.COMPLETED) {
             Spacer(Modifier.height(12.dp))
             val discoveryColor = when (batch.discoveryStatus) {
                 DiscoveryStatus.COMPLETED -> palette.statusSuccess
                 DiscoveryStatus.FAILED -> palette.statusError
                 DiscoveryStatus.PAUSED, DiscoveryStatus.STOPPED -> palette.statusWarning
-                DiscoveryStatus.RUNNING -> palette.accentSolid
+                DiscoveryStatus.RUNNING -> palette.accent
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -209,7 +218,7 @@ fun BatchDownloadCard(
                     modifier = Modifier.testTag("batch_discovery_status_${batch.batchId}")
                 )
             }
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(6.dp))
             ShreyProgressBar(
                 progressFraction = batch.discoveryProgressFraction ?: if (batch.discoveryStatus == DiscoveryStatus.COMPLETED) 1f else 0f,
                 indeterminate = batch.discoveryStatus == DiscoveryStatus.RUNNING && batch.discoveryProgressFraction == null
@@ -261,77 +270,83 @@ fun BatchDownloadCard(
             )
         }
 
-        // Batch-level Action Row (with independent Discovery vs Download controls)
+        // Batch-level Action Row (independent Discovery vs Download controls)
         Spacer(Modifier.height(12.dp))
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             if (batch.canStopDiscovery) {
-                ShreyGlassButton(
+                ShreySecondaryButton(
                     text = "Stop Discovery",
                     leadingIcon = Icons.Outlined.Close,
                     contentColor = palette.statusWarning,
+                    containerColor = palette.statusWarningSoft,
                     onClick = onStopDiscovery,
-                    height = 40.dp,
+                    height = 38.dp,
                     horizontalPadding = 12.dp,
                     modifier = Modifier.testTag("batch_stop_discovery_${batch.batchId}")
                 )
             }
             if (batch.status == BatchStatus.ACTIVE || batch.status == BatchStatus.DISCOVERING) {
-                ShreyGlassButton(
+                ShreySecondaryButton(
                     text = "Pause Queue",
                     leadingIcon = Icons.Outlined.Pause,
                     onClick = onPauseBatch,
-                    height = 40.dp,
+                    height = 38.dp,
                     horizontalPadding = 12.dp,
                     modifier = Modifier.testTag("batch_pause_${batch.batchId}")
                 )
             }
             if (batch.status == BatchStatus.PAUSED) {
-                ShreyGlassButton(
+                ShreySecondaryButton(
                     text = "Resume Queue",
                     leadingIcon = Icons.Outlined.PlayArrow,
+                    contentColor = palette.accent,
+                    containerColor = palette.accentSoft,
                     onClick = onResumeBatch,
-                    height = 40.dp,
+                    height = 38.dp,
                     horizontalPadding = 12.dp,
                     modifier = Modifier.testTag("batch_resume_${batch.batchId}")
                 )
             }
             if (batch.failedCount > 0) {
-                ShreyGlassButton(
+                ShreySecondaryButton(
                     text = "Retry Failed (${batch.failedCount})",
                     leadingIcon = Icons.Outlined.Refresh,
+                    contentColor = palette.accent,
+                    containerColor = palette.accentSoft,
                     onClick = onRetryFailed,
-                    height = 40.dp,
+                    height = 38.dp,
                     horizontalPadding = 12.dp,
                     modifier = Modifier.testTag("batch_retry_failed_${batch.batchId}")
                 )
             }
             if (!batch.status.isTerminal || batch.isDiscoveryActive) {
-                ShreyGlassButton(
+                ShreySecondaryButton(
                     text = "Cancel Batch",
                     leadingIcon = Icons.Outlined.Close,
                     contentColor = palette.statusError,
+                    containerColor = palette.statusErrorSoft,
                     onClick = onCancelBatch,
-                    height = 40.dp,
+                    height = 38.dp,
                     horizontalPadding = 12.dp,
                     modifier = Modifier.testTag("batch_cancel_${batch.batchId}")
                 )
             } else {
-                ShreyGlassButton(
+                ShreySecondaryButton(
                     text = "Remove",
                     leadingIcon = Icons.Outlined.DeleteOutline,
                     contentColor = palette.textSecondary,
                     onClick = onRemoveBatch,
-                    height = 40.dp,
+                    height = 38.dp,
                     horizontalPadding = 12.dp,
                     modifier = Modifier.testTag("batch_remove_${batch.batchId}")
                 )
             }
         }
 
-        // Expand/Collapse Toggle for Per-Item Level
+        // Expand/Collapse Per-Item List
         Spacer(Modifier.height(10.dp))
         HorizontalDivider(color = palette.divider)
         Spacer(Modifier.height(4.dp))
@@ -365,11 +380,7 @@ fun BatchDownloadCard(
             )
         }
 
-        AnimatedVisibility(
-            visible = expanded,
-            enter = fadeIn() + expandVertically(),
-            exit = fadeOut() + shrinkVertically()
-        ) {
+        ShreyExpandableContent(visible = expanded) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -386,7 +397,7 @@ fun BatchDownloadCard(
                     )
                 }
                 if (items.size > visibleItemsLimit) {
-                    ShreyGlassButton(
+                    ShreySecondaryButton(
                         text = "Show more items (${items.size - visibleItemsLimit} remaining)",
                         onClick = { visibleItemsLimit += 25 },
                         height = 40.dp,
@@ -410,7 +421,7 @@ private fun BatchItemRow(
     val statusColor = when (item.status) {
         BatchItemStatus.COMPLETED -> palette.statusSuccess
         BatchItemStatus.FAILED -> palette.statusError
-        BatchItemStatus.ACTIVE -> palette.accentSolid
+        BatchItemStatus.ACTIVE -> palette.accent
         BatchItemStatus.SKIPPED, BatchItemStatus.UNAVAILABLE -> palette.statusWarning
         else -> palette.textSecondary
     }
@@ -419,9 +430,9 @@ private fun BatchItemRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .background(palette.backgroundPrimary.copy(alpha = 0.45f))
-            .border(0.7.dp, palette.divider, RoundedCornerShape(14.dp))
-            .padding(10.dp)
+            .background(palette.surfaceTinted)
+            .border(0.6.dp, palette.outlineSubtle, RoundedCornerShape(14.dp))
+            .padding(11.dp)
             .testTag("batch_item_${item.itemId}"),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
@@ -460,18 +471,18 @@ private fun BatchItemRow(
                 BatchItemStatus.COMPLETED -> {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (!item.destinationUri.isNullOrBlank()) {
-                            ShreyGlassIconButton(
+                            ShreyIconButton(
                                 icon = Icons.AutoMirrored.Outlined.OpenInNew,
                                 contentDescription = "Open ${item.title}",
                                 onClick = onOpen,
-                                size = 40.dp,
+                                size = 38.dp,
                                 modifier = Modifier.testTag("batch_item_open_${item.itemId}")
                             )
-                            ShreyGlassIconButton(
+                            ShreyIconButton(
                                 icon = Icons.Outlined.Share,
                                 contentDescription = "Share ${item.title}",
                                 onClick = onShare,
-                                size = 40.dp,
+                                size = 38.dp,
                                 modifier = Modifier.testTag("batch_item_share_${item.itemId}")
                             )
                         }
@@ -479,22 +490,25 @@ private fun BatchItemRow(
                 }
 
                 BatchItemStatus.ACTIVE, BatchItemStatus.QUEUED -> {
-                    ShreyGlassIconButton(
+                    ShreyIconButton(
                         icon = Icons.Outlined.Close,
                         contentDescription = "Cancel ${item.title}",
                         contentColor = palette.statusError,
+                        containerColor = palette.statusErrorSoft,
                         onClick = onCancel,
-                        size = 40.dp,
+                        size = 38.dp,
                         modifier = Modifier.testTag("batch_item_cancel_${item.itemId}")
                     )
                 }
 
                 BatchItemStatus.FAILED, BatchItemStatus.CANCELLED -> {
-                    ShreyGlassIconButton(
+                    ShreyIconButton(
                         icon = Icons.Outlined.Refresh,
                         contentDescription = "Retry ${item.title}",
+                        contentColor = palette.accent,
+                        containerColor = palette.accentSoft,
                         onClick = onRetry,
-                        size = 40.dp,
+                        size = 38.dp,
                         modifier = Modifier.testTag("batch_item_retry_${item.itemId}")
                     )
                 }
@@ -504,19 +518,26 @@ private fun BatchItemRow(
         }
 
         if (item.status == BatchItemStatus.ACTIVE) {
+            val isIndeterminate = item.progressPercent <= 0f
             ShreyProgressBar(
                 progressFraction = (item.progressPercent / 100f).coerceIn(0f, 1f),
-                indeterminate = item.progressPercent <= 0f
+                indeterminate = isIndeterminate
             )
-            val telemetry = buildList {
-                add("${item.progressPercent.roundToInt()}%")
-                item.speedText?.let { add(it) }
-                Formatters.formatEta(item.etaSeconds)?.let { add("ETA $it") }
-            }.joinToString(" · ")
+            val telemetry = if (isIndeterminate) {
+                "Preparing…"
+            } else {
+                buildList {
+                    add("${item.progressPercent.roundToInt()}%")
+                    item.speedText?.takeIf { it.isNotBlank() }?.let { add(it) }
+                    Formatters.formatEta(item.etaSeconds)?.let { add("ETA $it") }
+                }.joinToString(" · ")
+            }
             Text(
                 text = telemetry,
                 style = MaterialTheme.typography.labelSmall,
-                color = palette.textSecondary
+                color = palette.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }

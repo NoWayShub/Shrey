@@ -6,7 +6,9 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import androidx.core.content.ContextCompat
 import com.shrey.downloader.core.notifications.DownloadNotificationManager
+import com.shrey.downloader.core.storage.FileDeleteResult
 import com.shrey.downloader.core.storage.MediaStoragePublisher
+import com.shrey.downloader.core.validation.UrlValidator
 import com.shrey.downloader.data.local.SettingsDataStore
 import com.shrey.downloader.data.repository.RoomDownloadRepository
 import com.shrey.downloader.domain.model.DownloadItem
@@ -15,7 +17,10 @@ import com.shrey.downloader.domain.model.DownloadRequest
 import com.shrey.downloader.domain.model.DownloadResult
 import com.shrey.downloader.domain.model.DownloadStage
 import com.shrey.downloader.domain.model.ShreyError
+import com.shrey.downloader.domain.model.SubtitleMode
+import com.shrey.downloader.domain.model.SubtitleSelection
 import com.shrey.downloader.domain.repository.DownloadEngine
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -67,6 +72,13 @@ class DownloadQueueManager(
     @Volatile
     private var lifecycleListener: DownloadLifecycleListener? = null
 
+    private val subtitleSelections = ConcurrentHashMap<String, SubtitleSelection>()
+    private val subtitlePrefs by lazy {
+        runCatching {
+            context.getSharedPreferences(SUBTITLE_PREFS_NAME, Context.MODE_PRIVATE)
+        }.getOrNull()
+    }
+
     private val _activeTransfer = MutableStateFlow<ActiveTransferState?>(null)
     val activeTransfer: StateFlow<ActiveTransferState?> = _activeTransfer.asStateFlow()
 
@@ -92,6 +104,11 @@ class DownloadQueueManager(
     }
 
     suspend fun enqueue(request: DownloadRequest): String {
+        if (request.subtitleSelection.isEnabled) {
+            saveSubtitleSelection(request.downloadId, request.subtitleSelection)
+        } else {
+            clearSubtitleSelection(request.downloadId)
+        }
         val id = repository.enqueue(request)
         startForegroundServiceSafely()
         triggerQueueProcessing()
@@ -118,14 +135,93 @@ class DownloadQueueManager(
         if (activeDownloadId == downloadId) {
             cancel(downloadId)
         }
+        clearSubtitleSelection(downloadId)
         repository.removeFromHistory(downloadId)
     }
 
-    suspend fun deleteDownloadedFileAndRecord(downloadId: String): Boolean {
-        val item = repository.getDownload(downloadId) ?: return false
-        val deleted = storagePublisher.deletePublishedUri(item.destinationUri)
+    /**
+     * Removes an entry from the Downloads history list without touching Library or deleting
+     * physical files. For completed downloads, sets `hiddenFromDownloadsHistory = true` so the
+     * saved media stays visible in Library; for failed/cancelled/interrupted transfers (which
+     * never appear in Library and have no saved media file), removes the transfer record.
+     */
+    suspend fun hideFromDownloadsHistory(downloadId: String) {
+        val item = repository.getDownload(downloadId) ?: return
+        if (item.stage == DownloadStage.COMPLETED) {
+            repository.setHiddenFromDownloadsHistory(downloadId, hidden = true)
+        } else {
+            removeFromHistory(downloadId)
+        }
+    }
+
+    suspend fun clearDownloadsHistory(): Int {
+        return repository.clearDownloadsHistory()
+    }
+
+    /**
+     * Hides a saved media item from Library without deleting the physical file or affecting
+     * Downloads history. Recoverable via [unhideFromLibrary] / [unhideAllFromLibrary].
+     */
+    suspend fun hideFromLibrary(downloadId: String) {
+        repository.setHiddenFromLibrary(downloadId, hidden = true)
+    }
+
+    suspend fun unhideFromLibrary(downloadId: String) {
+        repository.setHiddenFromLibrary(downloadId, hidden = false)
+    }
+
+    suspend fun unhideAllFromLibrary(): Int {
+        return repository.unhideAllFromLibrary()
+    }
+
+    suspend fun removeMissingRecord(downloadId: String) {
+        clearSubtitleSelection(downloadId)
         repository.removeFromHistory(downloadId)
-        return deleted
+    }
+
+    /**
+     * Permanently deletes the physical file via MediaStore/SAF and removes the Room record ONLY
+     * when the physical file was actually deleted or its absence is safely confirmed. When Android
+     * requires system deletion approval (`PermissionRequired`), the user cancels (`Cancelled`), or
+     * deletion fails (`Failure`), the database record is preserved so DB references stay consistent
+     * with device storage.
+     */
+    suspend fun deleteDownloadedFileAndRecord(downloadId: String): FileDeleteResult {
+        val item = repository.getDownload(downloadId) ?: return FileDeleteResult.Success(alreadyMissing = true)
+        val result = storagePublisher.deletePublishedUriWithResult(item.destinationUri)
+        if (result is FileDeleteResult.Success) {
+            clearSubtitleSelection(downloadId)
+            repository.removeFromHistory(downloadId)
+        }
+        return result
+    }
+
+    /**
+     * Finalizes a pending MediaStore deletion after the system approval dialog finishes.
+     * - If the user declined/cancelled, returns [FileDeleteResult.Cancelled] and keeps the DB row.
+     * - On Android 10 (`RecoverableSecurityException`, [requiresReDeleteAfterGrant] == true),
+     *   re-executes the MediaStore delete now that one-time write access was granted.
+     * - On Android 11+ (`MediaStore.createDeleteRequest`, [requiresReDeleteAfterGrant] == false),
+     *   confirms physical absence before removing the DB record.
+     */
+    suspend fun completeApprovedFileDeletion(
+        downloadId: String,
+        approved: Boolean,
+        requiresReDeleteAfterGrant: Boolean
+    ): FileDeleteResult {
+        if (!approved) {
+            return FileDeleteResult.Cancelled("File deletion cancelled")
+        }
+        val item = repository.getDownload(downloadId) ?: return FileDeleteResult.Success(alreadyMissing = true)
+        val result = storagePublisher.confirmDeletedAfterSystemApproval(
+            uriString = item.destinationUri,
+            requiresReDeleteAfterGrant = requiresReDeleteAfterGrant
+        )
+        if (result is FileDeleteResult.Success) {
+            clearSubtitleSelection(downloadId)
+            repository.removeFromHistory(downloadId)
+        }
+        return result
     }
 
     fun handleServiceTimeout() {
@@ -157,7 +253,8 @@ class DownloadQueueManager(
     private suspend fun processQueueLoop() {
         while (true) {
             val next = repository.getNextQueued() ?: break
-            runSingleDownload(next)
+            val hydrated = attachSavedSubtitleSelection(next)
+            runSingleDownload(hydrated)
         }
         _activeTransfer.value = null
         notificationManager.cancelActiveNotification()
@@ -294,6 +391,85 @@ class DownloadQueueManager(
     private fun stopForegroundServiceSafely() {
         runCatching {
             context.stopService(Intent(context, ShreyDownloadService::class.java))
+        }
+    }
+
+    private fun saveSubtitleSelection(downloadId: String, selection: SubtitleSelection) {
+        val encoded = encodeSubtitleSelection(selection) ?: run {
+            clearSubtitleSelection(downloadId)
+            return
+        }
+        val normalized = decodeSubtitleSelection(encoded) ?: selection
+        subtitleSelections[downloadId] = normalized
+        runCatching {
+            subtitlePrefs?.edit()?.putString(downloadId, encoded)?.apply()
+        }
+    }
+
+    private fun attachSavedSubtitleSelection(request: DownloadRequest): DownloadRequest {
+        if (request.subtitleSelection.isEnabled) return request
+        val saved = subtitleSelections[request.downloadId] ?: loadPersistedSubtitleSelection(request.downloadId)
+        return if (saved != null && saved.isEnabled) {
+            request.copy(subtitleSelection = saved)
+        } else {
+            request
+        }
+    }
+
+    private fun loadPersistedSubtitleSelection(downloadId: String): SubtitleSelection? {
+        val raw = runCatching { subtitlePrefs?.getString(downloadId, null) }.getOrNull() ?: return null
+        val selection = decodeSubtitleSelection(raw) ?: return null
+        subtitleSelections[downloadId] = selection
+        return selection
+    }
+
+    private fun clearSubtitleSelection(downloadId: String) {
+        subtitleSelections.remove(downloadId)
+        runCatching {
+            subtitlePrefs?.edit()?.remove(downloadId)?.apply()
+        }
+    }
+
+    companion object {
+        private const val SUBTITLE_PREFS_NAME = "shrey_subtitle_requests"
+        private const val LABEL_SEPARATOR = "\u001F"
+
+        internal fun encodeSubtitleSelection(selection: SubtitleSelection): String? {
+            if (!selection.isEnabled) return null
+            val validCodes = selection.languageCodes
+                .map { it.trim() }
+                .filter { UrlValidator.isSafeSubtitleLanguage(it) }
+                .distinct()
+            if (validCodes.isEmpty()) return null
+            val sanitizedLabels = selection.languageLabels
+                .map { it.replace('|', ' ').replace(LABEL_SEPARATOR, " ").trim() }
+                .filter { it.isNotBlank() }
+            return "${selection.mode.name}|${validCodes.joinToString(",")}|${sanitizedLabels.joinToString(LABEL_SEPARATOR)}"
+        }
+
+        internal fun decodeSubtitleSelection(raw: String?): SubtitleSelection? {
+            if (raw.isNullOrBlank()) return null
+            val parts = raw.split('|')
+            if (parts.size < 2) return null
+            val mode = runCatching { SubtitleMode.valueOf(parts[0]) }.getOrNull() ?: return null
+            if (mode == SubtitleMode.OFF) return null
+            val codes = parts[1]
+                .split(',')
+                .map { it.trim() }
+                .filter { UrlValidator.isSafeSubtitleLanguage(it) }
+                .distinct()
+            if (codes.isEmpty()) return null
+            val labels = parts.getOrNull(2)
+                ?.takeIf { it.isNotBlank() }
+                ?.split(LABEL_SEPARATOR)
+                ?.map { it.trim() }
+                ?.filter { it.isNotBlank() }
+                .orEmpty()
+            return SubtitleSelection(
+                mode = mode,
+                languageCodes = codes,
+                languageLabels = labels
+            )
         }
     }
 }

@@ -1,7 +1,7 @@
 <resources>
     <string name="app_name">Shrey</string>
-    <string name="app_tagline">Your media. Your way.</string>
-    <string name="app_version_display">Version 0.0.4</string>
+    <string name="app_tagline">Save what matters.</string>
+    <string name="app_version_display">Version 0.0.4-dev</string>
 
     <!-- Navigation -->
     <string name="nav_home">Home</string>
@@ -10,16 +10,16 @@
     <string name="nav_settings">Settings</string>
 
     <!-- Home -->
-    <string name="home_url_placeholder">Paste a media link</string>
+    <string name="home_url_placeholder">Paste video, playlist, or channel link</string>
     <string name="home_analyze_action">Analyze Link</string>
     <string name="home_analyzing_action">Analyzing…</string>
     <string name="home_paste_cd">Paste link from clipboard</string>
     <string name="home_clear_cd">Clear link</string>
-    <string name="home_empty_title">Ready when you are</string>
-    <string name="home_empty_body">Paste or share a supported link to inspect real streams, formats, and local download options.</string>
-    <string name="home_engine_initializing">Preparing local extraction engine…</string>
-    <string name="home_engine_ready">Local yt-dlp &amp; FFmpeg ready</string>
-    <string name="home_engine_retry">Retry Engine</string>
+    <string name="home_empty_title">Save what matters.</string>
+    <string name="home_empty_body">Paste a link. Choose your quality. Keep your media.</string>
+    <string name="home_engine_initializing">Preparing media tools…</string>
+    <string name="home_engine_ready">Ready</string>
+    <string name="home_engine_retry">Retry</string>
 
     <!-- Preview & Modes -->
     <string name="mode_video_audio">Video</string>
@@ -31,21 +31,21 @@
     <string name="preview_quality_label">Quality</string>
     <string name="preview_audio_format_label">Output Format</string>
     <string name="preview_thumbnail_format_label">Image Format</string>
-    <string name="preview_technical_details">Technical Details</string>
+    <string name="preview_technical_details">Stream details</string>
     <string name="preview_best_available">Best Available</string>
-    <string name="preview_requires_merge">Video + Audio merge (FFmpeg)</string>
+    <string name="preview_requires_merge">Combined video + audio</string>
     <string name="preview_direct_stream">Direct combined stream</string>
     <string name="preview_estimated_size">Est. %1$s</string>
     <string name="preview_live_warning">Live streams are not supported in Shrey.</string>
 
     <!-- Downloads -->
     <string name="downloads_title">Downloads</string>
-    <string name="downloads_section_active">Active</string>
+    <string name="downloads_section_active">In Progress</string>
     <string name="downloads_section_queued">Queued</string>
     <string name="downloads_section_completed">Completed</string>
-    <string name="downloads_section_failed">Failed</string>
+    <string name="downloads_section_failed">Needs Attention</string>
     <string name="downloads_empty_title">No downloads yet</string>
-    <string name="downloads_empty_body">Analyzed links you save will appear here with real-time progress and transfer speed.</string>
+    <string name="downloads_empty_body">Paste a video, playlist, or channel link on Home to start saving media directly to your device.</string>
     <string name="action_cancel">Cancel</string>
     <string name="action_retry">Retry</string>
     <string name="action_open">Open</string>
@@ -61,14 +61,14 @@
     <string name="library_filter_audio">Audio</string>
     <string name="library_filter_images">Images</string>
     <string name="library_empty_title">Your library is empty</string>
-    <string name="library_empty_body">Completed videos, audio tracks, and thumbnails saved on this device will appear here.</string>
+    <string name="library_empty_body">Videos, audio tracks, and images you save on this device appear here, organized by type.</string>
     <string name="library_file_missing">File removed outside Shrey</string>
 
     <!-- Settings & About -->
     <string name="settings_title">Settings</string>
     <string name="about_title">About Shrey</string>
-    <string name="about_description">Shrey is a local-first Android media downloader built around yt-dlp and FFmpeg. Extraction, conversion, and storage happen directly on your device without accounts, subscriptions, or remote relay servers.</string>
-    <string name="about_privacy_statement">Privacy: Shrey does not collect analytics, telemetry, or personal data. Network requests are made directly from your device to fetch media metadata, streams, and thumbnails from the URLs you submit.</string>
+    <string name="about_description">Shrey is a local-first native Android media downloader designed around clarity, speed, and restraint. Inspect available qualities and save media directly to your device.</string>
+    <string name="about_privacy_statement">Privacy: Shrey does not collect analytics, telemetry, or personal data. Network requests are made directly from your device to fetch media for the links you submit.</string>
 
     <!-- Notifications -->
     <string name="notification_channel_downloads">Downloads</string>
@@ -77,6 +77,6 @@
     <string name="notification_completed_title">Download complete</string>
     <string name="notification_failed_title">Download failed</string>
     <string name="notification_channel_updates">Updates</string>
-    <string name="notification_channel_updates_desc">Notifications when a verified Shrey or extraction engine update is available</string>
+    <string name="notification_channel_updates_desc">Notifications when a new version of Shrey is available</string>
     <string name="notification_update_available_title">Shrey update available</string>
 </resources>

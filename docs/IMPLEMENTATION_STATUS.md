@@ -1,24 +1,25 @@
-# Shrey v0.0.4 — Implementation Status
+# Shrey — Implementation Status
 
-## Current Milestone
-v0.0.4 Beta Release (Playlists, Channel Bulk Downloads & Liquid Glass)
+## Current Source Baseline
+- **Package ID:** `com.shrey.downloader`
+- **Source Version:** `0.0.4-dev` (`versionCode = 4`, synchronized from development snapshot `shrey v0.0.52`; version bump and local verification build pending before `v0.0.5-beta` release)
+- **Minimum / Target SDK:** Android 10 (API 29) / Android 16 (API 36)
+- **Native ABIs:** `arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`
 
-## v0.0.4 Key Additions
-- **Smart URL Classification & Paginated Collection Extraction (`MediaUrlClassifier`, `YtDlpCollectionExtractor`):**
-  - Canonical URI classification for single videos, playlists, YouTube channels (`Videos`, `Shorts`, `Completed Streams` tabs), and ambiguous video/playlist links.
-  - Incremental `--flat-playlist` extraction (`50` items/page) preventing excessive memory consumption on large channels.
-- **Batch Download Orchestration (`BatchDownloadCoordinator`, Room v3):**
-  - Extends `DownloadQueueManager` with global `concurrency = 1`, cross-queue deduplication, `BulkQualityPreset` & `ChannelScopePreset` selection, subfolder organization, pause/resume, and process-death recovery.
-  - Persistent Room entities (`DownloadBatchEntity`, `BatchItemEntity`, `ChannelDiscoveryCheckpointEntity`) with non-destructive migrations (`MIGRATION_1_2`, `MIGRATION_2_3`).
-- **Batch & Collection UI (`CollectionPreviewCards.kt`, `BatchDownloadCards.kt`):**
-  - Interactive playlist/channel entry preview, tab/scope controls, and live batch progress cards matching the Liquid Glass design system.
-- **Version & Update Polish (`UpdateVersionComparator.kt`, `UpdateCheckerV004Test.kt`):**
-  - Refined `versionCode` + SemVer precedence rules for safe in-app release vs. prerelease checks.
+## Implemented Core Capabilities
+- **Local Extraction & Conversion Engine (`core/engine/`):**
+  - `EngineCoordinator`: Initializes `youtubedl-android:0.18.1` (`yt-dlp`), `youtubedl-android:ffmpeg`, embedded Python, `yt_dlp_ejs` solver bundles, and QuickJS (`libqjs.so`) with live diagnostic probes.
+  - `YtDlpMediaExtractor` & `YtDlpCollectionExtractor`: Single-media inspection (`--dump-single-json`) and paginated playlist/channel discovery (`--flat-playlist`, `50` entries/page).
+  - `YtDlpDownloadEngine`: Video+Audio (direct or FFmpeg mux), Audio Only (Original, M4A, MP3, Opus with metadata), Video Only, Thumbnail Only (Original, JPG, PNG), and manual/auto multi-language sidecar subtitles (`--write-subs` / `--write-auto-subs`, FFmpeg `.srt` conversion).
+- **Batch & Queue Orchestration (`core/service/`, `core/database/`):**
+  - `DownloadQueueManager` & `BatchDownloadCoordinator`: Room v3 (`ShreyDatabase`) sequential execution (`concurrency = 1`), cross-queue deduplication, per-tab channel discovery checkpoints (`Videos`, `Shorts`, `Completed Streams`), pause/resume/cancel, and process-death recovery.
+  - `ShreyDownloadService` & `DownloadNotificationManager`: Android `dataSync` Foreground Service with live progress and cancellation controls.
+- **Storage & Validation (`core/storage/`, `core/validation/`):**
+  - `MediaStoragePublisher`: Atomic MediaStore `IS_PENDING` writes, sidecar subtitle publishing, SAF `DocumentFile` tree output, subfolder sanitization, and storage deletion flows.
+  - `UrlValidator`, `MediaUrlClassifier`, `FilenameSanitizer`: Scheme, loopback/private IP, and CLI flag-injection guards plus canonical URL classification.
+- **Update Subsystem (`core/update/`):**
+  - `UpdateManager`, `DailyUpdateCheckWorker` (`WorkManager`), `UpdateManifestVerifier` (ECDSA-SHA256 P-256), `ApkUpdateVerifier` (SHA-256 & signing certificate validation), and `SafeEngineUpdater` staged rollback support.
 
-## Completed Baseline (v0.0.1 – v0.0.3)
-- **Foundation & Engine:** `applicationId = "com.shrey.downloader"`, `minSdk = 29`, `targetSdk = 36`, multi-ABI (`arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`), `youtubedl-android:0.18.1` + `:ffmpeg:0.18.1`, `UrlValidator`, `YtDlpMediaExtractor`, `YtDlpDownloadEngine`, `MediaStoragePublisher`, Room queue & DataStore preferences, and foreground `ShreyDownloadService`.
-- **Intelligent Updates:** Single-flight `UpdateManager`, `DailyUpdateCheckWorker` (WorkManager), `UpdateManifestVerifier` (ECDSA-SHA256 P-256), `ApkUpdateVerifier`, and `SafeEngineUpdater` rollback support.
-
-## Known Limitations
-- **yt-dlp-ejs JS Runtime:** `youtubedl-android:0.18.1` does not bundle an external Deno runtime; Shrey inspects bundled QuickJS/EJS versions honestly and reports compatibility live in Settings diagnostics.
-- **Unsupported Streams:** DRM-protected streams, live broadcasts, and authenticated media remain unsupported.
+## Verification Notes
+- Previous official beta releases (`v0.0.1-beta` through `v0.0.4-beta`) were signed with the production release key (`CN=Shrey Release`).
+- Next release (`v0.0.5-beta`) requires bumping `versionCode` > `4` and aligning `versionName` to `0.0.5-beta`, followed by user local testing and production-signed APK generation.

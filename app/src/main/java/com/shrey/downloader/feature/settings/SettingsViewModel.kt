@@ -28,10 +28,20 @@ class SettingsViewModel(
     val apkUpdateVerifier: ApkUpdateVerifier
 ) : ViewModel() {
 
+    init {
+        settingsDataStore.preload(viewModelScope)
+    }
+
+    /**
+     * Stays null until DataStore delivers the persisted [ShreySettings] snapshot so the root
+     * activity never renders a temporary dark Home screen before the saved theme is known.
+     */
+    val loadedSettings: StateFlow<ShreySettings?> = settingsDataStore.loadedSettings
+
     val settings: StateFlow<ShreySettings> = settingsDataStore.settingsFlow.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = ShreySettings()
+        initialValue = settingsDataStore.loadedSettings.value ?: ShreySettings()
     )
 
     val engineState: StateFlow<EngineState> = engineCoordinator.state

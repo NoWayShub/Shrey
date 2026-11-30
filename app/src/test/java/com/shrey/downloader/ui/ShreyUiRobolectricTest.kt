@@ -15,19 +15,17 @@ import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -36,8 +34,9 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.dp
-import com.shrey.downloader.core.design.ShreyGlassBottomBar
+import com.shrey.downloader.core.design.ShreyDockPhysics
 import com.shrey.downloader.core.design.ShreyNavDestination
+import com.shrey.downloader.core.design.ShreyNavigationDock
 import com.shrey.downloader.core.design.ShreyTheme
 import com.shrey.downloader.core.engine.FormatSelectionMapper
 import com.shrey.downloader.domain.model.AudioOutputFormat
@@ -54,6 +53,7 @@ import com.shrey.downloader.domain.model.ThumbnailCandidate
 import com.shrey.downloader.domain.model.ThumbnailOutputFormat
 import com.shrey.downloader.feature.downloads.DownloadsScreenContent
 import com.shrey.downloader.feature.downloads.DownloadsUiState
+import com.shrey.downloader.feature.downloads.humanizeDownloadError
 import com.shrey.downloader.feature.home.HomeScreenContent
 import com.shrey.downloader.feature.home.HomeUiState
 import com.shrey.downloader.feature.home.MediaPreviewCard
@@ -61,6 +61,7 @@ import com.shrey.downloader.feature.library.LibraryScreenContent
 import com.shrey.downloader.feature.library.LibraryUiState
 import com.shrey.downloader.feature.settings.SettingsScreenContent
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -77,10 +78,10 @@ class ShreyUiRobolectricTest {
 
     private val readyEngine = EngineState.Ready(
         EngineDiagnostics(
-            ytDlpVersion = "2026.01.01",
+            ytDlpVersion = "2026.11.23",
             ffmpegAvailable = true,
-            jsRuntimeName = null,
-            jsRuntimeNote = "No JS runtime bundled"
+            jsRuntimeName = "QuickJS 2025-04-26",
+            jsRuntimeNote = "Ready"
         )
     )
 
@@ -88,7 +89,7 @@ class ShreyUiRobolectricTest {
         id = "vid1",
         originalUrl = "https://example.org/watch?v=vid1",
         canonicalUrl = "https://example.org/watch?v=vid1",
-        title = "Minimalist Glass Design Study",
+        title = "Minimalist Ceramic Design Study",
         creator = "Design Archive",
         durationSeconds = 185L,
         thumbnailUrl = "https://cdn.example.org/thumb.jpg",
@@ -104,7 +105,7 @@ class ShreyUiRobolectricTest {
     )
 
     @Test
-    fun `home empty screen disables analyze until url entered`() {
+    fun `home screen hides engine jargon shows hero title and enables analyze on url input`() {
         var analyzed = false
         composeRule.setContent {
             var url by remember { mutableStateOf("") }
@@ -133,7 +134,10 @@ class ShreyUiRobolectricTest {
 
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("shrey_wordmark").assertIsDisplayed()
+        composeRule.onNodeWithTag("home_hero_title").assertIsDisplayed()
         composeRule.onNodeWithTag("home_empty_state").assertIsDisplayed()
+        composeRule.onAllNodesWithText("yt-dlp", substring = true).assertCountEquals(0)
+        composeRule.onAllNodesWithText("FFmpeg", substring = true).assertCountEquals(0)
         composeRule.onNodeWithTag("analyze_link_button").assertIsNotEnabled()
 
         composeRule.onNodeWithTag("url_input_field").performTextInput("https://vimeo.com/12345")
@@ -173,24 +177,24 @@ class ShreyUiRobolectricTest {
         }
 
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("preview_media_title").assertIsDisplayed()
-        composeRule.onNodeWithText("Minimalist Glass Design Study").assertIsDisplayed()
+        composeRule.onNodeWithTag("preview_media_title").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Minimalist Ceramic Design Study").assertIsDisplayed()
 
         // Switch to Audio mode
-        composeRule.onNodeWithTag("mode_audio").performClick()
+        composeRule.onNodeWithTag("mode_audio").performScrollTo().performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("audio_format_mp3").assertIsDisplayed()
+        composeRule.onNodeWithTag("audio_format_mp3").performScrollTo().assertIsDisplayed()
 
         // Trigger download
-        composeRule.onNodeWithTag("start_download_button").performClick()
+        composeRule.onNodeWithTag("start_download_button").performScrollTo().performClick()
         assertTrue(downloadTriggered)
     }
 
     @Test
-    fun `settings theme switching updates mode cleanly`() {
-        var currentTheme = ThemeMode.DARK
+    fun `settings theme switching updates mode and hides engine internals`() {
+        var currentTheme = ThemeMode.LIGHT
         composeRule.setContent {
-            var settings by remember { mutableStateOf(ShreySettings(themeMode = ThemeMode.DARK)) }
+            var settings by remember { mutableStateOf(ShreySettings(themeMode = ThemeMode.LIGHT)) }
             ShreyTheme(themeMode = settings.themeMode) {
                 SettingsScreenContent(
                     settings = settings,
@@ -199,7 +203,6 @@ class ShreyUiRobolectricTest {
                         currentTheme = it
                         settings = settings.copy(themeMode = it)
                     },
-                    onGlassModeSelected = {},
                     onDefaultModeSelected = {},
                     onDefaultVideoQualitySelected = {},
                     onDefaultAudioFormatSelected = {},
@@ -208,7 +211,6 @@ class ShreyUiRobolectricTest {
                     onAllowMobileDataChanged = {},
                     onHapticsChanged = {},
                     onNotificationsChanged = {},
-                    onRetryEngine = {},
                     onOpenLicenses = {},
                     onOpenAbout = {},
                     contentBottomPadding = PaddingValues(bottom = 96.dp)
@@ -217,13 +219,33 @@ class ShreyUiRobolectricTest {
         }
 
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("theme_light").performClick()
+        // Verify 4-tab glass navigation is present under sticky Settings header
+        composeRule.onNodeWithTag("settings_tab_downloads").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_tab_experience").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_tab_updates").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_tab_about").assertIsDisplayed()
+
+        // Switch to Experience tab & verify theme toggle
+        composeRule.onNodeWithTag("settings_tab_experience").performClick()
         composeRule.waitForIdle()
-        assertEquals(ThemeMode.LIGHT, currentTheme)
+        composeRule.onNodeWithTag("theme_dark").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(ThemeMode.DARK, currentTheme)
+
+        // Confirm internal engine terms are never exposed in consumer Settings tabs
+        listOf("settings_tab_downloads", "settings_tab_updates", "settings_tab_about").forEach { tabTag ->
+            composeRule.onNodeWithTag(tabTag).performClick()
+            composeRule.waitForIdle()
+            composeRule.onAllNodesWithText("yt-dlp", substring = true).assertCountEquals(0)
+            composeRule.onAllNodesWithText("FFmpeg", substring = true).assertCountEquals(0)
+            composeRule.onAllNodesWithText("QuickJS", substring = true).assertCountEquals(0)
+            composeRule.onAllNodesWithText("SHA-256", substring = true).assertCountEquals(0)
+        }
     }
 
     @Test
-    fun `empty library shows intentional empty state`() {
+    fun `empty library and downloads show intentional empty states with home action`() {
+        var libraryHomeClicked = false
         composeRule.setContent {
             ShreyTheme {
                 LibraryScreenContent(
@@ -233,6 +255,7 @@ class ShreyUiRobolectricTest {
                     onShare = {},
                     onRemoveRecord = {},
                     onDeleteFile = {},
+                    onGoHome = { libraryHomeClicked = true },
                     contentBottomPadding = PaddingValues(bottom = 96.dp)
                 )
             }
@@ -240,11 +263,25 @@ class ShreyUiRobolectricTest {
 
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("library_empty_state").assertIsDisplayed()
+        composeRule.onNodeWithText("Go to Home").performClick()
+        assertTrue(libraryHomeClicked)
     }
 
     @Test
-    fun `floating glass bottom bar switches destinations`() {
-        var selected = "home"
+    fun `sliding navigation dock switches destinations and physics clamp cleanly`() {
+        // Pure dock physics checks (continuous tracking, rubber-band edges, snapping, proximity)
+        val midPos = ShreyDockPhysics.pointerXToContinuousPosition(pointerX = 200f, trackWidthPx = 400f, tabCount = 4)
+        assertEquals(1.5f, midPos, 0.01f)
+        assertEquals(2, ShreyDockPhysics.snapToNearestTab(1.6f, 4))
+        assertEquals(0, ShreyDockPhysics.snapToNearestTab(-0.15f, 4))
+        assertEquals(3, ShreyDockPhysics.snapToNearestTab(3.15f, 4))
+        assertTrue(ShreyDockPhysics.pointerXToContinuousPosition(-120f, 400f, 4) >= -0.18f)
+        assertTrue(ShreyDockPhysics.pointerXToContinuousPosition(520f, 400f, 4) <= 3.18f)
+        assertEquals(1f, ShreyDockPhysics.proximityWeight(2f, 2), 0.001f)
+        assertEquals(0.5f, ShreyDockPhysics.proximityWeight(1.5f, 2), 0.001f)
+        assertEquals(0f, ShreyDockPhysics.proximityWeight(0f, 2), 0.001f)
+
+        var selectedIdx = 0
         val destinations = listOf(
             ShreyNavDestination("home", "Home", Icons.Outlined.Home, Icons.Filled.Home),
             ShreyNavDestination("downloads", "Downloads", Icons.Outlined.Download, Icons.Filled.Download, 1),
@@ -252,26 +289,31 @@ class ShreyUiRobolectricTest {
             ShreyNavDestination("settings", "Settings", Icons.Outlined.Settings, Icons.Filled.Settings)
         )
         composeRule.setContent {
+            var current by remember { mutableIntStateOf(0) }
             ShreyTheme {
-                ShreyGlassBottomBar(
+                ShreyNavigationDock(
                     destinations = destinations,
-                    selectedId = selected,
-                    onSelect = { selected = it }
+                    selectedIndex = current,
+                    onSelectIndex = {
+                        current = it
+                        selectedIdx = it
+                    }
                 )
             }
         }
 
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("shrey_dock_active_capsule").assertIsDisplayed()
         composeRule.onNodeWithTag("nav_downloads").performClick()
-        assertEquals("downloads", selected)
+        assertEquals(1, selectedIdx)
         composeRule.onNodeWithTag("nav_library").performClick()
-        assertEquals("library", selected)
+        assertEquals(2, selectedIdx)
         composeRule.onNodeWithTag("nav_settings").performClick()
-        assertEquals("settings", selected)
+        assertEquals(3, selectedIdx)
     }
 
     @Test
-    fun `downloads completed actions render cleanly on narrow 360dp width and respond to clicks`() {
+    fun `downloads completed card opens on tap shares directly and exposes overflow menu actions`() {
         var opened = false
         var shared = false
         var hidden = false
@@ -326,87 +368,28 @@ class ShreyUiRobolectricTest {
         }
 
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("top_gradual_blur").assertIsDisplayed()
-        composeRule.onNodeWithTag("download_open_job_4k").assertIsDisplayed().performClick()
-        composeRule.onNodeWithTag("download_share_job_4k").assertIsDisplayed().performClick()
-        composeRule.onNodeWithContentDescription("Hide from history").assertIsDisplayed().performClick()
-        composeRule.onNodeWithContentDescription("Delete file").assertIsDisplayed()
+        composeRule.onNodeWithTag("download_card_job_4k").assertIsDisplayed().performClick()
         assertTrue(opened)
+
+        composeRule.onNodeWithTag("download_share_job_4k").assertIsDisplayed().performClick()
         assertTrue(shared)
+
+        composeRule.onNodeWithTag("download_menu_job_4k").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("download_hide_job_4k").performClick()
         assertTrue(hidden)
     }
 
     @Test
-    fun `home and settings render subtle top gradual blur overlay`() {
-        composeRule.setContent {
-            ShreyTheme {
-                HomeScreenContent(
-                    urlInput = "",
-                    uiState = HomeUiState.Idle,
-                    engineState = readyEngine,
-                    onUrlChanged = {},
-                    onPasteClick = {},
-                    onClearClick = {},
-                    onAnalyzeClick = {},
-                    onRetryEngine = {},
-                    onModeSelected = {},
-                    onOptionSelected = {},
-                    onAudioFormatSelected = {},
-                    onThumbnailFormatSelected = {},
-                    onToggleTechnicalDetails = {},
-                    onStartDownload = {},
-                    onOpenDownloads = {},
-                    onOpenSettings = {},
-                    contentBottomPadding = PaddingValues(bottom = 124.dp)
-                )
-            }
-        }
-
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("top_gradual_blur").assertIsDisplayed()
+    fun `humanizeDownloadError strips internal yt-dlp and ffmpeg jargon`() {
+        val cleaned = humanizeDownloadError("yt-dlp failed with exit code 1 during FFmpeg remux", DownloadStage.FAILED)
+        assertFalse(cleaned.contains("yt-dlp", ignoreCase = true))
+        assertFalse(cleaned.contains("FFmpeg", ignoreCase = true))
+        assertFalse(cleaned.contains("exit code", ignoreCase = true))
     }
 
     @Test
-    fun `top gradual blur renders in dark and light full and reduced modes without intercepting top touches`() {
-        var topButtonClicked = false
-        var modeState by mutableStateOf(com.shrey.downloader.domain.model.GlassEffectMode.FULL)
-        var themeState by mutableStateOf(ThemeMode.DARK)
-
-        composeRule.setContent {
-            ShreyTheme(themeMode = themeState, glassEffectMode = modeState) {
-                com.shrey.downloader.core.design.ShreyTopGradualBlurContainer(
-                    scrollProgress = 0.85f
-                ) {
-                    androidx.compose.material3.TextButton(
-                        onClick = { topButtonClicked = true },
-                        modifier = Modifier.testTag("top_under_blur_button")
-                    ) {
-                        androidx.compose.material3.Text("Top Action")
-                    }
-                }
-            }
-        }
-
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("top_gradual_blur")
-            .assertIsDisplayed()
-            .assert(androidx.compose.ui.test.hasStateDescription("Top progressive backdrop blur active"))
-
-        // Clicking a control positioned at the top edge under the blur strip must work (zero touch interception)
-        composeRule.onNodeWithTag("top_under_blur_button").performClick()
-        assertTrue(topButtonClicked)
-
-        // Switching to Light + Reduced mode transitions cleanly to honest fallback scrim
-        themeState = ThemeMode.LIGHT
-        modeState = com.shrey.downloader.domain.model.GlassEffectMode.REDUCED
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("top_gradual_blur")
-            .assertIsDisplayed()
-            .assert(androidx.compose.ui.test.hasStateDescription("Top atmospheric scrim fallback active"))
-    }
-
-    @Test
-    fun `scaffold floating bottom bar never overlaps bottom settings item on narrow width and large font scale`() {
+    fun `floating navigation dock never overlaps bottom settings item on narrow width and large font scale`() {
         val destinations = listOf(
             ShreyNavDestination("home", "Home", Icons.Outlined.Home, Icons.Filled.Home),
             ShreyNavDestination("downloads", "Downloads", Icons.Outlined.Download, Icons.Filled.Download, 2),
@@ -417,18 +400,18 @@ class ShreyUiRobolectricTest {
             checkState = com.shrey.downloader.core.update.UpdateCheckState.UP_TO_DATE,
             lastCheckedAtMillis = 1_750_000_000_000L,
             engine = com.shrey.downloader.core.update.EngineUpdateStatus(
-                installedVersion = "2026.10.26",
-                lastKnownGoodVersion = "2026.10.26",
+                installedVersion = "2026.11.23",
+                lastKnownGoodVersion = "2026.11.23",
                 installedEjsVersion = "0.8.0",
                 installedPythonVersion = "3.12.11",
                 installedQuickJsVersion = "2025-04-26",
-                availableVersion = "2026.10.26",
+                availableVersion = "2026.11.23",
                 compatibilityStatus = com.shrey.downloader.core.update.EngineCompatibilityStatus.COMPATIBLE
             ),
             app = com.shrey.downloader.core.update.AppUpdateStatus(
-                installedVersionName = "0.0.3-dev",
-                installedVersionCode = 3L,
-                latestVersionName = "0.0.3-dev"
+                installedVersionName = "0.0.4-dev",
+                installedVersionCode = 4L,
+                latestVersionName = "0.0.4-dev"
             )
         )
 
@@ -444,12 +427,12 @@ class ShreyUiRobolectricTest {
                     Box(modifier = Modifier.width(320.dp)) {
                         androidx.compose.material3.Scaffold(
                             containerColor = androidx.compose.ui.graphics.Color.Transparent,
-                            contentWindowInsets = androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0),
+                            contentWindowInsets = WindowInsets(0, 0, 0, 0),
                             bottomBar = {
-                                ShreyGlassBottomBar(
+                                ShreyNavigationDock(
                                     destinations = destinations,
-                                    selectedId = "settings",
-                                    onSelect = {}
+                                    selectedIndex = 3,
+                                    onSelectIndex = {}
                                 )
                             }
                         ) { innerPadding ->
@@ -458,7 +441,6 @@ class ShreyUiRobolectricTest {
                                 engineState = readyEngine,
                                 updateSnapshot = sampleUpdateSnapshot,
                                 onThemeSelected = {},
-                                onGlassModeSelected = {},
                                 onDefaultModeSelected = {},
                                 onDefaultVideoQualitySelected = {},
                                 onDefaultAudioFormatSelected = {},
@@ -467,7 +449,6 @@ class ShreyUiRobolectricTest {
                                 onAllowMobileDataChanged = {},
                                 onHapticsChanged = {},
                                 onNotificationsChanged = {},
-                                onRetryEngine = {},
                                 onOpenLicenses = {},
                                 onOpenAbout = {},
                                 contentBottomPadding = innerPadding
@@ -480,50 +461,51 @@ class ShreyUiRobolectricTest {
 
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("shrey_floating_bottom_bar").assertIsDisplayed()
-        // Scroll all the way to the bottom as a real user does so inner bottom clearance applies
-        repeat(12) {
+        composeRule.onNodeWithTag("settings_tab_about").performClick()
+        composeRule.waitForIdle()
+        repeat(8) {
             composeRule.onNodeWithTag("settings_scroll_container").performTouchInput {
                 swipeUp(durationMillis = 120)
             }
         }
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("settings_about_row").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_licenses_row").assertIsDisplayed()
 
-        val aboutBounds = composeRule.onNodeWithTag("settings_about_row").fetchSemanticsNode().boundsInRoot
+        val lastRowBounds = composeRule.onNodeWithTag("settings_licenses_row").fetchSemanticsNode().boundsInRoot
         val bottomBarBounds = composeRule.onNodeWithTag("shrey_floating_bottom_bar").fetchSemanticsNode().boundsInRoot
         assertTrue(
-            "Expected last Settings item (bottom=${aboutBounds.bottom}) to sit above floating bottom bar (top=${bottomBarBounds.top})",
-            aboutBounds.bottom <= bottomBarBounds.top + 1f
+            "Expected last Settings item (bottom=${lastRowBounds.bottom}) to sit above floating dock (top=${bottomBarBounds.top})",
+            lastRowBounds.bottom <= bottomBarBounds.top + 1f
         )
     }
 
     @Test
-    fun `settings updates card displays categories opens dialogs and handles actions`() {
+    fun `settings updates card displays only Shrey app updates and handles actions`() {
         var checkedNow = false
         var downloadApkClicked = false
         val updateSnapshot = com.shrey.downloader.core.update.UpdateSnapshot(
             checkState = com.shrey.downloader.core.update.UpdateCheckState.UPDATE_AVAILABLE,
             lastCheckedAtMillis = 1_750_000_000_000L,
             engine = com.shrey.downloader.core.update.EngineUpdateStatus(
-                installedVersion = "2026.10.26",
-                lastKnownGoodVersion = "2026.10.26",
+                installedVersion = "2026.11.23",
+                lastKnownGoodVersion = "2026.11.23",
                 installedEjsVersion = "0.8.0",
                 installedPythonVersion = "3.12.11",
                 installedQuickJsVersion = "2025-04-26",
-                availableVersion = "2026.11.15",
+                availableVersion = "2026.12.01",
                 compatibilityStatus = com.shrey.downloader.core.update.EngineCompatibilityStatus.UNSIGNED_UPSTREAM_ONLY,
                 updateAvailable = true
             ),
             app = com.shrey.downloader.core.update.AppUpdateStatus(
-                installedVersionName = "0.0.3-dev",
-                installedVersionCode = 3L,
-                latestVersionName = "0.0.4",
-                latestTagName = "v0.0.4",
+                installedVersionName = "0.0.4-dev",
+                installedVersionCode = 4L,
+                latestVersionName = "0.0.5",
+                latestTagName = "v0.0.5",
                 updateAvailable = true,
-                releaseNotes = "Faster 4K remuxing and updated yt-dlp baseline.",
-                releasePageUrl = "https://github.com/NoWayShub/Shrey/releases/tag/v0.0.4",
-                apkDownloadUrl = "https://github.com/NoWayShub/Shrey/releases/download/v0.0.4/Shrey-v0.0.4.apk",
-                apkFileName = "Shrey-v0.0.4.apk",
+                releaseNotes = "Polished interface and improved reliability.",
+                releasePageUrl = "https://github.com/NoWayShub/Shrey/releases/tag/v0.0.5",
+                apkDownloadUrl = "https://github.com/NoWayShub/Shrey/releases/download/v0.0.5/Shrey-v0.0.5.apk",
+                apkFileName = "Shrey-v0.0.5.apk",
                 apkSizeBytes = 248_000_000L
             )
         )
@@ -537,7 +519,6 @@ class ShreyUiRobolectricTest {
                     onOpenReleasePage = {},
                     onOpenVerifiedApk = {},
                     onAutoCheckChanged = {},
-                    onAutoInstallEngineChanged = {},
                     onNotifyOnUpdatesChanged = {},
                     onChannelSelected = {}
                 )
@@ -547,110 +528,67 @@ class ShreyUiRobolectricTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("settings_updates_card").assertIsDisplayed()
         composeRule.onNodeWithText("Shrey").assertIsDisplayed()
-        composeRule.onNodeWithText("yt-dlp").assertIsDisplayed()
-        composeRule.onNodeWithText("FFmpeg").assertIsDisplayed()
+        composeRule.onAllNodesWithText("yt-dlp", substring = true).assertCountEquals(0)
+        composeRule.onAllNodesWithText("FFmpeg", substring = true).assertCountEquals(0)
+        composeRule.onAllNodesWithText("Diagnostics", substring = true).assertCountEquals(0)
+
         composeRule.onNodeWithTag("updates_check_now_button").performClick()
         assertTrue(checkedNow)
 
         composeRule.onNodeWithTag("updates_download_apk_button").performClick()
         assertTrue(downloadApkClicked)
 
-        composeRule.onNodeWithTag("updates_diagnostics_button").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("Update Diagnostics").assertIsDisplayed()
-        composeRule.onNodeWithText("Close").performClick()
-        composeRule.waitForIdle()
-
         composeRule.onNodeWithTag("updates_release_notes_button").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Shrey v0.0.4").assertIsDisplayed()
+        composeRule.onNodeWithText("Shrey v0.0.5").assertIsDisplayed()
     }
 
     @Test
-    fun `home error card shows installed yt-dlp version and engine update check button on http 403`() {
-        var checkUpdatesTriggered = false
+    fun `settings updates card shows up to date when only internal engine has an upstream release`() {
+        val engineOnlySnapshot = com.shrey.downloader.core.update.UpdateSnapshot(
+            checkState = com.shrey.downloader.core.update.UpdateCheckState.UPDATE_AVAILABLE,
+            lastCheckedAtMillis = 1_750_000_000_000L,
+            engine = com.shrey.downloader.core.update.EngineUpdateStatus(
+                installedVersion = "2026.11.23",
+                lastKnownGoodVersion = "2026.11.23",
+                installedEjsVersion = "0.8.0",
+                installedPythonVersion = "3.12.11",
+                installedQuickJsVersion = "2025-04-26",
+                availableVersion = "2026.12.01",
+                compatibilityStatus = com.shrey.downloader.core.update.EngineCompatibilityStatus.UNSIGNED_UPSTREAM_ONLY,
+                updateAvailable = true
+            ),
+            app = com.shrey.downloader.core.update.AppUpdateStatus(
+                installedVersionName = "0.0.4-dev",
+                installedVersionCode = 4L,
+                latestVersionName = "0.0.2-beta",
+                updateAvailable = false
+            )
+        )
+
         composeRule.setContent {
             ShreyTheme {
-                HomeScreenContent(
-                    urlInput = "https://youtube.com/watch?v=test403",
-                    uiState = HomeUiState.Error(
-                        com.shrey.downloader.domain.model.ShreyError.MediaRequestForbidden(
-                            details = "HTTP Error 403: Forbidden"
-                        )
-                    ),
-                    engineState = readyEngine,
-                    onUrlChanged = {},
-                    onPasteClick = {},
-                    onClearClick = {},
-                    onAnalyzeClick = {},
-                    onRetryEngine = {},
-                    onCheckEngineUpdates = { checkUpdatesTriggered = true },
-                    onModeSelected = {},
-                    onOptionSelected = {},
-                    onAudioFormatSelected = {},
-                    onThumbnailFormatSelected = {},
-                    onToggleTechnicalDetails = {},
-                    onStartDownload = {},
-                    onOpenDownloads = {},
-                    onOpenSettings = {},
-                    contentBottomPadding = PaddingValues(bottom = 124.dp)
+                com.shrey.downloader.feature.settings.SettingsUpdatesCard(
+                    snapshot = engineOnlySnapshot,
+                    onCheckNow = {},
+                    onDownloadAppApk = {},
+                    onOpenReleasePage = {},
+                    onOpenVerifiedApk = {},
+                    onAutoCheckChanged = {},
+                    onNotifyOnUpdatesChanged = {},
+                    onChannelSelected = {}
                 )
             }
         }
 
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("error_engine_version").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("error_check_updates_button").performScrollTo().assertIsDisplayed().performClick()
-        assertTrue(checkUpdatesTriggered)
+        composeRule.onNodeWithText("Up to date").assertIsDisplayed()
+        composeRule.onNodeWithText("You're up to date.").assertIsDisplayed()
+        composeRule.onAllNodesWithText("Update available").assertCountEquals(0)
     }
 
     @Test
-    fun `v0_0_4 uses stronger two-stage 8dp to 28dp progressive top gradual blur with compact 36dp reach`() {
-        val spec = com.shrey.downloader.core.design.ShreyTopBlurDefaults.Standard
-        val restRadius = com.shrey.downloader.core.design.ShreyTopBlurDefaults.effectiveBlurRadius(spec, 0f)
-        val maxRadius = com.shrey.downloader.core.design.ShreyTopBlurDefaults.effectiveBlurRadius(spec, 1f)
-        val midMaxRadius = com.shrey.downloader.core.design.ShreyTopBlurDefaults.effectiveMidBlurRadius(spec, 1f)
-        assertEquals(8.dp, restRadius)
-        assertEquals(28.dp, maxRadius)
-        assertEquals(12.dp, midMaxRadius)
-        assertEquals(36.dp, spec.blurHeightBelowStatusBar)
-    }
-
-    @Test
-    fun `top gradual blur spans full screen width with compact height below status bar`() {
-        composeRule.setContent {
-            ShreyTheme {
-                Box(
-                    modifier = Modifier
-                        .width(380.dp)
-                        .testTag("blur_root_container")
-                ) {
-                    com.shrey.downloader.core.design.ShreyTopGradualBlurContainer(
-                        scrollProgress = 1f
-                    ) {
-                        Box(modifier = Modifier.width(380.dp))
-                    }
-                }
-            }
-        }
-
-        composeRule.waitForIdle()
-        val rootBounds = composeRule.onNodeWithTag("blur_root_container").fetchSemanticsNode().boundsInRoot
-        val blurBounds = composeRule.onNodeWithTag("top_gradual_blur").fetchSemanticsNode().boundsInRoot
-        val expectedHeightPx = with(composeRule.density) { 36.dp.toPx() }
-
-        assertTrue(
-            "Expected top blur (width=${blurBounds.width}) to cover full root width (${rootBounds.width})",
-            blurBounds.width >= rootBounds.width - 1f
-        )
-        assertTrue(
-            "Expected compact top blur height (${blurBounds.height}px) near 36dp (${expectedHeightPx}px)",
-            blurBounds.height in (expectedHeightPx - 4f)..(expectedHeightPx + 4f)
-        )
-    }
-
-    @Test
-    fun `scaffold floating bottom bar never overlaps bottom home media preview controls`() {
+    fun `floating navigation dock never overlaps bottom home media preview controls`() {
         val destinations = listOf(
             ShreyNavDestination("home", "Home", Icons.Outlined.Home, Icons.Filled.Home),
             ShreyNavDestination("downloads", "Downloads", Icons.Outlined.Download, Icons.Filled.Download),
@@ -664,12 +602,12 @@ class ShreyUiRobolectricTest {
                 Box(modifier = Modifier.width(360.dp)) {
                     androidx.compose.material3.Scaffold(
                         containerColor = androidx.compose.ui.graphics.Color.Transparent,
-                        contentWindowInsets = androidx.compose.foundation.layout.WindowInsets.navigationBars,
+                        contentWindowInsets = WindowInsets.navigationBars,
                         bottomBar = {
-                            ShreyGlassBottomBar(
+                            ShreyNavigationDock(
                                 destinations = destinations,
-                                selectedId = "home",
-                                onSelect = {}
+                                selectedIndex = 0,
+                                onSelectIndex = {}
                             )
                         }
                     ) { innerPadding ->
@@ -718,55 +656,9 @@ class ShreyUiRobolectricTest {
         val actionBounds = composeRule.onNodeWithTag("start_download_button").fetchSemanticsNode().boundsInRoot
         val bottomBarBounds = composeRule.onNodeWithTag("shrey_floating_bottom_bar").fetchSemanticsNode().boundsInRoot
         assertTrue(
-            "Expected Home primary download CTA (bottom=${actionBounds.bottom}) to sit above floating bottom bar (top=${bottomBarBounds.top})",
+            "Expected Home primary download CTA (bottom=${actionBounds.bottom}) to sit above floating dock (top=${bottomBarBounds.top})",
             actionBounds.bottom <= bottomBarBounds.top + 1f
         )
-    }
-
-    @Test
-    fun `settings updates card distinguishes yt-dlp update from Shrey app up-to-date status`() {
-        val engineOnlySnapshot = com.shrey.downloader.core.update.UpdateSnapshot(
-            checkState = com.shrey.downloader.core.update.UpdateCheckState.UPDATE_AVAILABLE,
-            lastCheckedAtMillis = 1_750_000_000_000L,
-            engine = com.shrey.downloader.core.update.EngineUpdateStatus(
-                installedVersion = "2026.10.26",
-                lastKnownGoodVersion = "2026.10.26",
-                installedEjsVersion = "0.8.0",
-                installedPythonVersion = "3.12.11",
-                installedQuickJsVersion = "2025-04-26",
-                availableVersion = "2026.11.20",
-                compatibilityStatus = com.shrey.downloader.core.update.EngineCompatibilityStatus.UNSIGNED_UPSTREAM_ONLY,
-                updateAvailable = true
-            ),
-            app = com.shrey.downloader.core.update.AppUpdateStatus(
-                installedVersionName = "0.0.4-dev",
-                installedVersionCode = 4L,
-                latestVersionName = "0.0.2-beta",
-                updateAvailable = false
-            )
-        )
-
-        composeRule.setContent {
-            ShreyTheme {
-                com.shrey.downloader.feature.settings.SettingsUpdatesCard(
-                    snapshot = engineOnlySnapshot,
-                    onCheckNow = {},
-                    onDownloadAppApk = {},
-                    onOpenReleasePage = {},
-                    onOpenVerifiedApk = {},
-                    onAutoCheckChanged = {},
-                    onAutoInstallEngineChanged = {},
-                    onNotifyOnUpdatesChanged = {},
-                    onChannelSelected = {}
-                )
-            }
-        }
-
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("updates_status_badge")
-            .assertIsDisplayed()
-        composeRule.onAllNodesWithText("yt-dlp update available").assertCountEquals(2)
-        composeRule.onAllNodesWithText("Shrey app update available").assertCountEquals(0)
     }
 
     @Test
@@ -941,7 +833,7 @@ class ShreyUiRobolectricTest {
         composeRule.onNodeWithTag("channel_preview_title").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("channel_review_download_button").performScrollTo().performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Confirm Channel Bulk Download").assertIsDisplayed()
+        composeRule.onNodeWithText("Confirm Channel Download").assertIsDisplayed()
         composeRule.onNodeWithTag("channel_confirm_start_button").performClick()
         assertTrue(confirmed)
     }
@@ -1021,6 +913,261 @@ class ShreyUiRobolectricTest {
         composeRule.onNodeWithTag("batch_pause_batch_1").performClick()
         assertTrue(paused)
     }
+
+    @Test
+    fun `media preview supports multi-select subtitles deselect zero-selected off clear all and manual vs auto`() {
+        val captionedMedia = sampleMedia.copy(
+            liveStatus = "post_live",
+            manualSubtitles = listOf(
+                com.shrey.downloader.domain.model.SubtitleTrack("en", "English", isAutoGenerated = false, listOf("vtt", "srt")),
+                com.shrey.downloader.domain.model.SubtitleTrack("es", "Spanish", isAutoGenerated = false, listOf("vtt")),
+                com.shrey.downloader.domain.model.SubtitleTrack("fr", "French", isAutoGenerated = false, listOf("vtt"))
+            ),
+            automaticSubtitles = listOf(
+                com.shrey.downloader.domain.model.SubtitleTrack("en-orig", "English (Original)", isAutoGenerated = true, listOf("vtt")),
+                com.shrey.downloader.domain.model.SubtitleTrack("hi", "Hindi", isAutoGenerated = true, listOf("vtt"))
+            )
+        )
+        var selectedMode = com.shrey.downloader.domain.model.SubtitleMode.OFF
+        var selectedLangs: List<String> = emptyList()
+
+        composeRule.setContent {
+            var subMode by remember { mutableStateOf(com.shrey.downloader.domain.model.SubtitleMode.OFF) }
+            var subLangs by remember { mutableStateOf<List<String>>(emptyList()) }
+            val options = FormatSelectionMapper.buildOptions(captionedMedia, DownloadMode.VIDEO_AUDIO)
+
+            ShreyTheme {
+                MediaPreviewCard(
+                    state = HomeUiState.Ready(
+                        media = captionedMedia,
+                        selectedMode = DownloadMode.VIDEO_AUDIO,
+                        selectedAudioFormat = AudioOutputFormat.ORIGINAL,
+                        selectedThumbnailFormat = ThumbnailOutputFormat.ORIGINAL,
+                        options = options,
+                        selectedOption = options.firstOrNull(),
+                        subtitleMode = subMode,
+                        selectedSubtitleLangs = subLangs
+                    ),
+                    onModeSelected = {},
+                    onOptionSelected = {},
+                    onAudioFormatSelected = {},
+                    onThumbnailFormatSelected = {},
+                    onToggleTechnicalDetails = {},
+                    onStartDownload = {},
+                    onOpenDownloads = {},
+                    onSubtitleModeSelected = { mode ->
+                        subMode = mode
+                        selectedMode = mode
+                        val available = when (mode) {
+                            com.shrey.downloader.domain.model.SubtitleMode.MANUAL -> captionedMedia.manualSubtitles.map { it.languageCode }.toSet()
+                            com.shrey.downloader.domain.model.SubtitleMode.AUTO -> captionedMedia.automaticSubtitles.map { it.languageCode }.toSet()
+                            com.shrey.downloader.domain.model.SubtitleMode.OFF -> emptySet()
+                        }
+                        subLangs = subLangs.filter { it in available }
+                        selectedLangs = subLangs
+                    },
+                    onToggleSubtitleLanguage = { lang ->
+                        subLangs = if (lang in subLangs) subLangs - lang else subLangs + lang
+                        selectedLangs = subLangs
+                    },
+                    onClearAllSubtitles = {
+                        subLangs = emptyList()
+                        selectedLangs = emptyList()
+                    }
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Post-Live").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("subtitle_selector_section").performScrollTo().assertIsDisplayed()
+
+        composeRule.onNodeWithTag("subtitle_mode_manual").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(com.shrey.downloader.domain.model.SubtitleMode.MANUAL, selectedMode)
+        assertEquals(emptyList<String>(), selectedLangs)
+
+        composeRule.onNodeWithTag("subtitle_lang_en").performScrollTo().performClick()
+        composeRule.onNodeWithTag("subtitle_lang_es").performScrollTo().performClick()
+        composeRule.onNodeWithTag("subtitle_lang_fr").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf("en", "es", "fr"), selectedLangs)
+
+        composeRule.onNodeWithTag("subtitle_lang_es").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf("en", "fr"), selectedLangs)
+
+        composeRule.onNodeWithTag("subtitle_clear_all").performScrollTo().assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals(emptyList<String>(), selectedLangs)
+
+        composeRule.onNodeWithTag("subtitle_mode_auto").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(com.shrey.downloader.domain.model.SubtitleMode.AUTO, selectedMode)
+        composeRule.onNodeWithTag("subtitle_lang_en-orig").performScrollTo().performClick()
+        composeRule.onNodeWithTag("subtitle_lang_hi").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf("en-orig", "hi"), selectedLangs)
+    }
+
+    @Test
+    fun `downloads screen exposes clear history and overflow confirmed delete file`() {
+        var clearedHistory = false
+        var deletedId: String? = null
+        val completedItem = DownloadItem(
+            id = "dl_hist_1",
+            sourceUrl = "https://youtube.com/watch?v=hist1",
+            title = "Completed History Video",
+            creator = "Creator",
+            thumbnailUrl = null,
+            selectedFormatId = "18",
+            formatSelector = "18",
+            qualityLabel = "360p",
+            mode = DownloadMode.VIDEO_AUDIO,
+            outputContainer = "mp4",
+            audioOutputFormat = AudioOutputFormat.ORIGINAL,
+            thumbnailOutputFormat = ThumbnailOutputFormat.ORIGINAL,
+            requiresMerge = false,
+            stage = DownloadStage.COMPLETED,
+            progressPercent = 100f,
+            downloadedBytes = 8_000_000L,
+            totalBytes = 8_000_000L,
+            speedText = null,
+            etaSeconds = null,
+            statusMessage = "Saved",
+            destinationTreeUri = null,
+            destinationUri = "content://media/external/video/media/99",
+            outputDisplayName = "Completed History Video.mp4",
+            mimeType = "video/mp4",
+            createdAt = 1_700_000_000_000L,
+            startedAt = 1_700_000_001_000L,
+            completedAt = 1_700_000_010_000L,
+            lastError = null,
+            technicalError = null,
+            retryCount = 0
+        )
+
+        composeRule.setContent {
+            ShreyTheme {
+                DownloadsScreenContent(
+                    state = DownloadsUiState(completed = listOf(completedItem)),
+                    onCancel = {},
+                    onRetry = {},
+                    onRemoveHistory = {},
+                    onDeleteFile = { deletedId = it },
+                    onOpenFile = {},
+                    onShareFile = {},
+                    onClearHistory = { clearedHistory = true },
+                    contentBottomPadding = PaddingValues(bottom = 124.dp)
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("downloads_clear_history_button").assertIsDisplayed().performClick()
+        assertTrue(clearedHistory)
+
+        composeRule.onNodeWithTag("download_menu_dl_hist_1").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("download_delete_dl_hist_1").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Delete file from device?").assertIsDisplayed()
+        composeRule.onNodeWithTag("confirm_delete_file_button").performClick()
+        assertEquals("dl_hist_1", deletedId)
+    }
+
+    @Test
+    fun `library screen supports tap to open overflow hide hidden recovery unhide and confirmed delete`() {
+        var openedId: String? = null
+        var hiddenId: String? = null
+        var unhiddenId: String? = null
+        var deletedId: String? = null
+        val savedItem = DownloadItem(
+            id = "lib_1",
+            sourceUrl = "https://youtube.com/watch?v=lib1",
+            title = "Library Documentary",
+            creator = "Archive",
+            thumbnailUrl = null,
+            selectedFormatId = "137+140",
+            formatSelector = "137+140",
+            qualityLabel = "1080p",
+            mode = DownloadMode.VIDEO_AUDIO,
+            outputContainer = "mp4",
+            audioOutputFormat = AudioOutputFormat.ORIGINAL,
+            thumbnailOutputFormat = ThumbnailOutputFormat.ORIGINAL,
+            requiresMerge = true,
+            stage = DownloadStage.COMPLETED,
+            progressPercent = 100f,
+            downloadedBytes = 42_000_000L,
+            totalBytes = 42_000_000L,
+            speedText = null,
+            etaSeconds = null,
+            statusMessage = "Saved",
+            destinationTreeUri = null,
+            destinationUri = "content://media/external/video/media/77",
+            outputDisplayName = "Library Documentary.mp4",
+            mimeType = "video/mp4",
+            createdAt = 1_700_000_000_000L,
+            startedAt = 1_700_000_001_000L,
+            completedAt = 1_700_000_010_000L,
+            lastError = null,
+            technicalError = null,
+            retryCount = 0
+        )
+        val hiddenEntry = com.shrey.downloader.feature.library.LibraryMediaEntry(
+            item = savedItem.copy(id = "lib_hidden", title = "Hidden Podcast", hiddenFromLibrary = true),
+            isAccessible = true
+        )
+
+        composeRule.setContent {
+            var showHidden by remember { mutableStateOf(false) }
+            ShreyTheme {
+                LibraryScreenContent(
+                    state = LibraryUiState(
+                        entries = listOf(com.shrey.downloader.feature.library.LibraryMediaEntry(savedItem, isAccessible = true)),
+                        hiddenEntries = listOf(hiddenEntry),
+                        showHiddenItems = showHidden,
+                        totalVisibleCount = 1,
+                        videoCount = 1
+                    ),
+                    onFilterSelected = {},
+                    onOpen = { openedId = it.id },
+                    onShare = {},
+                    onRemoveRecord = {},
+                    onDeleteFile = { deletedId = it },
+                    onHideItem = { hiddenId = it },
+                    onUnhideItem = { unhiddenId = it },
+                    onToggleShowHidden = { showHidden = !showHidden },
+                    contentBottomPadding = PaddingValues(bottom = 124.dp)
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        // Tap card directly to Open
+        composeRule.onNodeWithTag("library_card_lib_1").assertIsDisplayed().performClick()
+        assertEquals("lib_1", openedId)
+
+        // Open overflow menu -> Hide from Library
+        composeRule.onNodeWithTag("library_menu_lib_1").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("library_hide_lib_1").performClick()
+        assertEquals("lib_1", hiddenId)
+
+        // Expand hidden items and verify Unhide recovery
+        composeRule.onNodeWithTag("library_toggle_hidden_button").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("library_hidden_section_header").assertIsDisplayed()
+        composeRule.onNodeWithTag("library_unhide_lib_hidden").assertIsDisplayed().performClick()
+        assertEquals("lib_hidden", unhiddenId)
+
+        // Open overflow menu -> Delete File requires explicit confirmation
+        composeRule.onNodeWithTag("library_menu_lib_1").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("library_delete_lib_1").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Delete file from device?").assertIsDisplayed()
+        composeRule.onNodeWithTag("library_confirm_delete_file_button").performClick()
+        assertEquals("lib_1", deletedId)
+    }
 }
-
-

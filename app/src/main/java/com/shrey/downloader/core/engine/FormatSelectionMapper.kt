@@ -37,8 +37,8 @@ object FormatSelectionMapper {
 
         // Find highest non-Best option at or below user's preferred resolution cap
         val matching = options
-            .filter { !it.isBestAvailable && (it.primaryFormat?.height ?: Int.MAX_VALUE) <= cap }
-            .maxByOrNull { it.primaryFormat?.height ?: 0 }
+            .filter { !it.isBestAvailable && (it.primaryFormat?.qualityTierHeight ?: Int.MAX_VALUE) <= cap }
+            .maxByOrNull { it.primaryFormat?.qualityTierHeight ?: 0 }
 
         return matching ?: options.first()
     }
@@ -55,7 +55,7 @@ object FormatSelectionMapper {
         data class QualityBucket(val height: Int, val isHighFps: Boolean)
 
         val buckets = videoFormats.groupBy { format ->
-            val h = format.height ?: 0
+            val h = format.qualityTierHeight ?: 0
             val highFps = (format.fps ?: 0.0) >= 48.0
             QualityBucket(h, highFps)
         }
@@ -212,7 +212,7 @@ object FormatSelectionMapper {
 
         data class Bucket(val height: Int, val isHighFps: Boolean)
 
-        val grouped = videoOnly.groupBy { Bucket(it.height ?: 0, (it.fps ?: 0.0) >= 48.0) }
+        val grouped = videoOnly.groupBy { Bucket(it.qualityTierHeight ?: 0, (it.fps ?: 0.0) >= 48.0) }
         val options = grouped.entries
             .sortedWith(
                 compareByDescending<Map.Entry<Bucket, List<MediaFormat>>> { it.key.height }

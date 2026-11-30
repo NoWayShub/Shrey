@@ -21,16 +21,28 @@ object ProgressParser {
         val stage = detectStage(text, previousStage)
 
         val percentFromLine = percentRegex.find(text)?.groupValues?.getOrNull(1)?.toFloatOrNull()
-        val validPercent = when {
-            stage == DownloadStage.MERGING || stage == DownloadStage.CONVERTING -> 96f
-            progressFloat in 0f..100f -> progressFloat
+        val rawPercent = when {
             percentFromLine != null && percentFromLine in 0f..100f -> percentFromLine
+            progressFloat in 0f..100f -> progressFloat
             else -> null
         }
 
         val speedText = speedRegex.find(text)?.groupValues?.getOrNull(1)?.replace(" ", "")
         val totalBytes = parseSizeBytes(text)
-        val downloadedBytes = if (totalBytes != null && validPercent != null) {
+
+        val validPercent = when (stage) {
+            DownloadStage.DOWNLOADING -> {
+                if (rawPercent != null && (rawPercent > 0f || totalBytes != null || speedText != null)) {
+                    rawPercent
+                } else {
+                    null
+                }
+            }
+            DownloadStage.COMPLETED -> 100f
+            else -> null
+        }
+
+        val downloadedBytes = if (stage == DownloadStage.DOWNLOADING && totalBytes != null && validPercent != null && validPercent > 0f) {
             ((totalBytes.toDouble() * validPercent.toDouble()) / 100.0).toLong()
         } else {
             null
@@ -39,10 +51,11 @@ object ProgressParser {
         val validEta = if (etaSeconds >= 0L && stage == DownloadStage.DOWNLOADING) etaSeconds else null
 
         val message = when (stage) {
-            DownloadStage.MERGING -> "Merging video and audio with FFmpeg…"
-            DownloadStage.CONVERTING -> "Converting audio format with FFmpeg…"
-            DownloadStage.EXTRACTING -> "Fetching stream URLs…"
-            DownloadStage.DOWNLOADING -> speedText?.let { "Downloading · $it" } ?: "Downloading stream…"
+            DownloadStage.MERGING -> "Merging video and audio…"
+            DownloadStage.CONVERTING -> "Converting audio format…"
+            DownloadStage.EXTRACTING -> "Extracting streams…"
+            DownloadStage.SAVING -> "Saving to device…"
+            DownloadStage.DOWNLOADING -> speedText?.let { "Downloading · $it" } ?: "Downloading…"
             else -> stage.label
         }
 
@@ -50,9 +63,9 @@ object ProgressParser {
             downloadId = downloadId,
             stage = stage,
             downloadedBytes = downloadedBytes,
-            totalBytes = totalBytes,
+            totalBytes = if (stage == DownloadStage.DOWNLOADING) totalBytes else null,
             progressPercent = validPercent,
-            speedText = speedText,
+            speedText = if (stage == DownloadStage.DOWNLOADING) speedText else null,
             etaSeconds = validEta,
             message = message
         )

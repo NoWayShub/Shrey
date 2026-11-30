@@ -5,13 +5,16 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.shrey.downloader.core.service.BatchDownloadCoordinator
 import com.shrey.downloader.core.service.DownloadQueueManager
+import com.shrey.downloader.core.storage.FileDeleteResult
 import com.shrey.downloader.core.storage.MediaStoragePublisher
-import com.shrey.downloader.domain.model.BatchItemStatus
+import com.shrey.downloader.core.storage.PendingSystemDeleteRequest
 import com.shrey.downloader.domain.model.BatchWithItems
 import com.shrey.downloader.domain.model.DownloadItem
 import com.shrey.downloader.domain.model.DownloadStage
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
@@ -26,6 +29,9 @@ data class DownloadsUiState(
 ) {
     val isEmpty: Boolean
         get() = batches.isEmpty() && active.isEmpty() && queued.isEmpty() && completed.isEmpty() && failed.isEmpty()
+
+    val hasClearableHistory: Boolean
+        get() = completed.isNotEmpty() || failed.isNotEmpty()
 
     val inProgressCount: Int
         get() {
@@ -51,19 +57,27 @@ class DownloadsViewModel(
 
     private val batchesSource = batchCoordinator?.batchesFlow ?: flowOf(emptyList())
 
+    private val _feedbackMessage = MutableStateFlow<String?>(null)
+    val feedbackMessage: StateFlow<String?> = _feedbackMessage.asStateFlow()
+
+    private val _pendingSystemDelete = MutableStateFlow<PendingSystemDeleteRequest?>(null)
+    val pendingSystemDelete: StateFlow<PendingSystemDeleteRequest?> = _pendingSystemDelete.asStateFlow()
+
     val uiState: StateFlow<DownloadsUiState> = combine(
         queueManager.downloadsFlow,
         batchesSource
     ) { items, batches ->
         // Keep standalone single-video items separate from batch-owned rows so batch videos
         // are displayed inside their expandable batch overview card rather than duplicated.
-        val standalone = if (batches.isEmpty()) items else items.filter { it.batchId == null }
+        // Also respect Downloads-only history hiding without affecting Library.
+        val visibleStandalone = (if (batches.isEmpty()) items else items.filter { it.batchId == null })
+            .filterNot { it.hiddenFromDownloadsHistory }
         DownloadsUiState(
             batches = batches,
-            active = standalone.filter { it.stage.isActive },
-            queued = standalone.filter { it.stage == DownloadStage.QUEUED },
-            completed = standalone.filter { it.stage == DownloadStage.COMPLETED },
-            failed = standalone.filter {
+            active = visibleStandalone.filter { it.stage.isActive },
+            queued = visibleStandalone.filter { it.stage == DownloadStage.QUEUED },
+            completed = visibleStandalone.filter { it.stage == DownloadStage.COMPLETED },
+            failed = visibleStandalone.filter {
                 it.stage == DownloadStage.FAILED ||
                     it.stage == DownloadStage.CANCELLED ||
                     it.stage == DownloadStage.INTERRUPTED
@@ -75,6 +89,14 @@ class DownloadsViewModel(
         initialValue = DownloadsUiState()
     )
 
+    fun consumeFeedbackMessage() {
+        _feedbackMessage.value = null
+    }
+
+    fun consumePendingSystemDelete() {
+        _pendingSystemDelete.value = null
+    }
+
     fun cancelDownload(downloadId: String) {
         viewModelScope.launch { queueManager.cancel(downloadId) }
     }
@@ -84,11 +106,71 @@ class DownloadsViewModel(
     }
 
     fun removeFromHistory(downloadId: String) {
-        viewModelScope.launch { queueManager.removeFromHistory(downloadId) }
+        viewModelScope.launch { queueManager.hideFromDownloadsHistory(downloadId) }
+    }
+
+    fun clearHistory() {
+        viewModelScope.launch {
+            val cleared = queueManager.clearDownloadsHistory()
+            if (cleared > 0) {
+                _feedbackMessage.value = "Downloads history cleared · Saved files remain in Library"
+            }
+        }
     }
 
     fun deleteFileAndHistory(downloadId: String) {
-        viewModelScope.launch { queueManager.deleteDownloadedFileAndRecord(downloadId) }
+        viewModelScope.launch {
+            handleDeleteResult(downloadId, queueManager.deleteDownloadedFileAndRecord(downloadId))
+        }
+    }
+
+    fun onSystemDeleteApprovalResult(
+        downloadId: String,
+        approved: Boolean,
+        requiresReDeleteAfterGrant: Boolean
+    ) {
+        viewModelScope.launch {
+            val result = queueManager.completeApprovedFileDeletion(
+                downloadId = downloadId,
+                approved = approved,
+                requiresReDeleteAfterGrant = requiresReDeleteAfterGrant
+            )
+            handleDeleteResult(downloadId, result)
+        }
+    }
+
+    fun onSystemDeleteLaunchFailed(message: String) {
+        _pendingSystemDelete.value = null
+        _feedbackMessage.value = message
+    }
+
+    private fun handleDeleteResult(downloadId: String, result: FileDeleteResult) {
+        when (result) {
+            is FileDeleteResult.Success -> {
+                _feedbackMessage.value = if (result.alreadyMissing) {
+                    "File was already missing · Record removed"
+                } else {
+                    "File deleted from device"
+                }
+            }
+            is FileDeleteResult.Cancelled -> {
+                _feedbackMessage.value = result.message
+            }
+            is FileDeleteResult.PermissionRequired -> {
+                if (result.intentSender != null) {
+                    _pendingSystemDelete.value = PendingSystemDeleteRequest(
+                        downloadId = downloadId,
+                        intentSender = result.intentSender,
+                        requiresReDeleteAfterGrant = result.requiresReDeleteAfterGrant
+                    )
+                } else {
+                    _feedbackMessage.value = result.message
+                }
+            }
+            is FileDeleteResult.Failure -> {
+                _feedbackMessage.value = result.message
+            }
+        }
     }
 
     // ---- Batch Controls ----

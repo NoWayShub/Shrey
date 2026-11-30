@@ -111,7 +111,11 @@ data class CollectionPreview(
     val availableTabs: List<ChannelContentTab> = emptyList(),
     val unavailableTabNotes: Map<ChannelContentTab, String> = emptyMap(),
     val extractorKey: String? = null,
-    val warnings: List<String> = emptyList()
+    val warnings: List<String> = emptyList(),
+    val description: String? = null,
+    val channelHandle: String? = null,
+    val bannerUrl: String? = null,
+    val followerCount: Long? = null
 ) {
     val downloadableCount: Int
         get() = entries.count { it.availability.isDownloadable }

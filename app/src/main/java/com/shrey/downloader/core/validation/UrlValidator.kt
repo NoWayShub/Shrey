@@ -140,4 +140,16 @@ object UrlValidator {
             ch.isLetterOrDigit() || ch in setOf('+', '/', '-', '_', '.', '[', ']', '=', '<', '>', ',')
         }
     }
+
+    /**
+     * Strict allowlist for yt-dlp subtitle language codes (e.g. "en", "en-US", "zh-Hans", "en-orig").
+     * Rejects leading dashes, wildcards, whitespace, and control characters.
+     */
+    fun isSafeSubtitleLanguage(languageCode: String?): Boolean {
+        if (languageCode.isNullOrBlank() || languageCode.length > 32) return false
+        if (languageCode.startsWith("-")) return false
+        return languageCode.all { ch ->
+            ch.isLetterOrDigit() || ch == '-' || ch == '_' || ch == '.'
+        }
+    }
 }

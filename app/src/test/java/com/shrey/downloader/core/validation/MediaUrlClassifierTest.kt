@@ -3,6 +3,7 @@ package com.shrey.downloader.core.validation
 import com.shrey.downloader.domain.model.ChannelContentTab
 import com.shrey.downloader.domain.model.MediaSourceType
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -173,5 +174,27 @@ class MediaUrlClassifierTest {
             hasEntries = false
         )
         assertEquals(MediaSourceType.SINGLE_VIDEO, refinedSingle)
+    }
+
+    @Test
+    fun `classifies dynamic YouTube Mix playlist URLs without blind rejection and preserves watch seed`() {
+        val standaloneMix = MediaUrlClassifier.classify("https://www.youtube.com/playlist?list=RDCMF1234567890abc")
+        assertEquals(MediaSourceType.PLAYLIST, standaloneMix.sourceType)
+        assertEquals("RDCMF1234567890abc", standaloneMix.playlistId)
+        assertTrue(standaloneMix.isDynamicMixPlaylist)
+        assertNull(standaloneMix.error)
+
+        val watchMix = MediaUrlClassifier.classify("https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=RDCMUC1234567890")
+        assertEquals(MediaSourceType.AMBIGUOUS_VIDEO_OR_PLAYLIST, watchMix.sourceType)
+        assertEquals("dQw4w9WgXcQ", watchMix.videoId)
+        assertEquals("RDCMUC1234567890", watchMix.playlistId)
+        assertTrue(watchMix.isDynamicMixPlaylist)
+        assertEquals("https://www.youtube.com/watch?v=dQw4w9WgXcQ", watchMix.singleVideoUrl)
+        // Must preserve seed video parameter for Mix extraction
+        assertEquals("https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=RDCMUC1234567890", watchMix.playlistUrl)
+
+        val curatedMusicPlaylist = MediaUrlClassifier.classify("https://music.youtube.com/playlist?list=RDCLAK5uy_kset8DisdE7LSD4TNjEVvrKRTmG7a56sY")
+        assertEquals(MediaSourceType.PLAYLIST, curatedMusicPlaylist.sourceType)
+        assertFalse(curatedMusicPlaylist.isDynamicMixPlaylist)
     }
 }

@@ -466,7 +466,16 @@ class UpdateManager(
             ?.diagnostics?.ytDlpVersion
             ?.substringBefore(" · ")
             ?.trim()
-        return fromCoordinator ?: record.installedEngineVersion
+        val candidate = fromCoordinator ?: record.installedEngineVersion
+        return if (UpdateVersionComparator.isYtDlpVersionNewer(
+                EngineCoordinator.BUNDLED_YT_DLP_VERSION,
+                candidate
+            )
+        ) {
+            EngineCoordinator.BUNDLED_YT_DLP_VERSION
+        } else {
+            candidate
+        }
     }
 
     private fun buildInitialSnapshot(): UpdateSnapshot {

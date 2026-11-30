@@ -5,6 +5,7 @@ import com.shrey.downloader.domain.model.DownloadStage
 import com.shrey.downloader.domain.model.ShreyError
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.SocketTimeoutException
@@ -99,8 +100,9 @@ class ProgressAndErrorMappingTest {
         val translated = ErrorTranslator.translateMessage(realDeviceLog)
         assertTrue(translated is ShreyError.MediaRequestForbidden)
         assertFalse(translated is ShreyError.ExtractorFailure)
-        assertTrue(translated.title.contains("403"))
-        assertTrue(translated.userMessage.contains("403"))
+        assertEquals("Download request blocked", translated.title)
+        assertTrue(translated.userMessage.isNotBlank())
+        assertTrue(translated.technicalDetails.orEmpty().contains("403"))
     }
 
     @Test
@@ -111,6 +113,52 @@ class ProgressAndErrorMappingTest {
         assertFalse(redacted.contains("/data/user/0"))
         assertTrue(redacted.contains("[REDACTED]"))
         assertTrue(redacted.contains("[LOCAL_PATH]"))
+    }
+
+    @Test
+    fun `keeps progress indeterminate without fake zero percent during extracting merging and converting`() {
+        val extracting = ProgressParser.parseCallback(
+            downloadId = "dl-2",
+            progressFloat = 0f,
+            etaSeconds = -1L,
+            line = "[youtube] Extracting URL: https://www.youtube.com/watch?v=abc",
+            previousStage = DownloadStage.PREPARING
+        )
+        assertEquals(DownloadStage.EXTRACTING, extracting.stage)
+        assertNull(extracting.progressPercent)
+
+        val merging = ProgressParser.parseCallback(
+            downloadId = "dl-2",
+            progressFloat = 100f,
+            etaSeconds = -1L,
+            line = "[Merger] Merging formats into \"out.mp4\"",
+            previousStage = DownloadStage.DOWNLOADING
+        )
+        assertEquals(DownloadStage.MERGING, merging.stage)
+        assertNull(merging.progressPercent)
+        assertFalse(merging.message.orEmpty().contains("FFmpeg", ignoreCase = true))
+    }
+
+    @Test
+    fun `maps dynamic YouTube Mix and missing playlist errors to PlaylistUnavailable instead of generic ExtractorFailure`() {
+        val unviewableMix = ErrorTranslator.translateCollectionError(
+            rawMessage = "ERROR: [youtube:tab] RDCMF123456: YouTube said: This playlist type is unviewable.",
+            isDynamicMix = true
+        )
+        assertTrue(unviewableMix is ShreyError.PlaylistUnavailable)
+        assertFalse(unviewableMix is ShreyError.ExtractorFailure)
+        assertTrue(unviewableMix.userMessage.contains("Mix", ignoreCase = true))
+
+        val emptyMix = ErrorTranslator.translateCollectionError(
+            rawMessage = "Empty collection response",
+            isDynamicMix = true
+        )
+        assertTrue(emptyMix is ShreyError.PlaylistUnavailable)
+
+        val missingPlaylist = ErrorTranslator.translateMessage(
+            "ERROR: [youtube:tab] PLmissing123: YouTube said: The playlist does not exist."
+        )
+        assertTrue(missingPlaylist is ShreyError.PlaylistUnavailable)
     }
 }
 

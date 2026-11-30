@@ -80,6 +80,11 @@ object Formatters {
             "jpg", "jpeg" -> "image/jpeg"
             "png" -> "image/png"
             "webp" -> "image/webp"
+            "srt" -> "application/x-subrip"
+            "vtt" -> "text/vtt"
+            "ass", "ssa" -> "text/x-ssa"
+            "ttml" -> "application/ttml+xml"
+            "lrc" -> "text/plain"
             else -> "application/octet-stream"
         }
     }

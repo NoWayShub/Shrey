@@ -167,6 +167,28 @@ class CollectionAndBatchWorkflowTest {
     }
 
     @Test
+    fun `collection json parser handles preamble warning lines with braces and extracts Mix entries`() {
+        val rawWithWarnings = """
+            WARNING: [youtube] Unexpected config {debug=true} ignored
+            {"_type":"playlist","id":"RDCMUCdemo12345","title":"Mix - Studio Classics","entries":[{"id":"trk1","title":"Opening Track","duration":245,"url":"trk1"},{"id":"trk2","title":"Second Track","duration":198,"url":"https://www.youtube.com/watch?v=trk2"}]}
+        """.trimIndent()
+
+        val classified = MediaUrlClassifier.classify("https://www.youtube.com/watch?v=trk1&list=RDCMUCdemo12345")
+        val preview = CollectionJsonParser.parseCollectionPage(
+            rawJson = rawWithWarnings,
+            classified = classified,
+            startIndex = 1,
+            pageSize = 50
+        )
+
+        assertEquals(MediaSourceType.PLAYLIST, preview.sourceType)
+        assertEquals("Mix - Studio Classics", preview.title)
+        assertEquals(2, preview.entries.size)
+        assertEquals("trk1", preview.entries[0].mediaId)
+        assertEquals("https://www.youtube.com/watch?v=trk1", preview.entries[0].sourceUrl)
+    }
+
+    @Test
     fun `playlist batch enforces sequential concurrency skips duplicates continues after nonfatal failure and completes`() = runBlocking {
         val coordinator = BatchDownloadCoordinator(
             context = context,
@@ -440,7 +462,7 @@ class CollectionAndBatchWorkflowTest {
         helper.close()
 
         val migratedRoom = Room.databaseBuilder(context, ShreyDatabase::class.java, dbName)
-            .addMigrations(ShreyDatabase.MIGRATION_1_2, ShreyDatabase.MIGRATION_2_3)
+            .addMigrations(ShreyDatabase.MIGRATION_1_2, ShreyDatabase.MIGRATION_2_3, ShreyDatabase.MIGRATION_3_4)
             .allowMainThreadQueries()
             .build()
 
@@ -449,6 +471,8 @@ class CollectionAndBatchWorkflowTest {
             assertEquals(1, legacyRows.size)
             assertEquals("Legacy 4K Video", legacyRows.first().title)
             assertFalse(legacyRows.first().batchId != null)
+            assertFalse(legacyRows.first().hiddenFromDownloadsHistory)
+            assertFalse(legacyRows.first().hiddenFromLibrary)
             assertEquals(0, migratedRoom.batchDao().observeAllBatches().first().size)
         }
         migratedRoom.close()

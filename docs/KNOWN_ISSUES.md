@@ -1,50 +1,30 @@
 # Shrey — Known Issues and Technical Limitations
 
-This document tracks known issues, technical limitations, and targeted improvements for upcoming releases of **Shrey**.
+This document tracks technical limitations and known boundaries in **Shrey**.
 
 ---
 
-## 1. User Interface Issues (Resolved in v0.0.2)
+## 1. Engine and Platform Boundaries
 
-### Issue 1: Floating Bottom Navigation Overlaps Content
-- **Description:** On the Home and Settings screens, the floating navigation bar overlays the bottom portion of scrollable content.
-- **Affected Areas:** `HomeScreen`, `SettingsScreen`, `ShreyAppRoot` Scaffold bottom bar insets.
-- **Root Cause:** Content padding did not dynamically account for the floating navigation bar's measured height plus system navigation bar window insets.
-- **Status:** Resolved in v0.0.2 via dynamic height measurement and adaptive bottom clearance in `ShreyNavigation.kt`.
+### YouTube JavaScript Challenge Runtime (`yt-dlp-ejs` / QuickJS)
+- **Context:** Upstream `yt-dlp` relies on JavaScript challenge solvers (`yt_dlp_ejs`) paired with a JS runtime for certain YouTube extraction paths.
+- **Current Behavior:** `EngineCoordinator` inspects the extracted `yt-dlp` zipimport archive, probes `yt_dlp_ejs` Python loadability (`core.min.js`, `lib.min.js`), and verifies bundled QuickJS (`libqjs.so`) execution on-device. Diagnostic status is surfaced live in Settings.
+- **Limitation:** If an upstream platform introduces new challenge formats requiring newer solver scripts or binaries than bundled, extraction may report warnings until the `yt-dlp` archive or app release is updated.
 
-### Issue 2: Truncated Action Buttons on Downloads Screen
-- **Description:** On certain screen sizes and font scalings, action buttons on download cards displayed truncated labels such as `O...` (Open) and `Sh...` (Share).
-- **Affected Area:** `DownloadsScreen.kt` and `LibraryScreen.kt` action button rows.
-- **Root Cause:** Fixed button widths and horizontal constraints without adaptive wrapping or icon-primary fallbacks.
-- **Status:** Resolved in v0.0.2 with `ShreyGlassIconButton` for secondary actions and `BoxWithConstraints` adaptive wrapping.
-
-### Issue 3: Settings Screen Layout Density
-- **Description:** Several chips and option rows in Settings had excessive padding or wrapped awkwardly on narrow displays.
-- **Affected Area:** `SettingsScreen.kt`.
-- **Status:** Resolved in v0.0.2 with streamlined chip dimensions, refined padding, and ellipsis-safe diagnostic rows.
+### Unsupported Content Types
+- **Live Streams:** Active real-time live broadcasts are unsupported (`LiveContentUnsupported`).
+- **DRM-Protected Media:** Encrypted DRM streams (e.g., Widevine) are not decrypted or supported.
+- **Authenticated / Private Streams:** Private or paywalled media requiring account sign-ins or session cookies is unsupported.
 
 ---
 
-## 2. Engine and Upstream Platform Limitations
+## 2. Device & Storage Behavior
 
-### Issue 4: yt-dlp JavaScript Challenge Runtime (`yt-dlp-ejs`)
-- **Description:** Recent upstream `yt-dlp` updates utilize external JavaScript runtimes (e.g., QuickJS, Deno) to resolve certain YouTube `n`-parameter and signature deciphering algorithms.
-- **Impact:** Upstream `io.github.junkfood02.youtubedl-android:0.18.1` does not yet ship an integrated cross-ABI Android JS engine binary. Videos requiring this challenge may experience reduced download speeds or extraction failures.
-- **Mitigation:** Shrey checks `nativeLibraryDir` for bundled engines, displays honest real-time status in Settings diagnostics, and surfaces clear error messages when challenge solvers are missing.
-
-### Issue 5: Unsupported Content Types
-- **Live Streams:** Active live video feeds cannot be downloaded in real time in v0.0.1.
-- **DRM-Protected Content:** Encrypted DRM streams (e.g., Widevine DRM) are strictly unsupported and will not be decrypted.
-- **Private / Authenticated Media:** Media requiring user logins or session cookies is not supported in v0.0.1.
+- **Universal APK Footprint:** Bundling native Python, `yt-dlp`, QuickJS, and FFmpeg shared libraries across `arm64-v8a`, `armeabi-v7a`, `x86_64`, and `x86` results in an APK size of roughly 235–260 MB.
+- **OEM Storage Access & Background Policies:** Aggressive OEM battery optimization may interrupt long background foreground-service jobs unless exempted in device battery settings; SAF custom directory writes depend on the user granting persistent tree URI permissions via Android's document picker.
 
 ---
 
-## 3. Physical Device Testing Status
+## 3. Physical-Device Testing Scope
 
-The v0.0.1 release has undergone initial physical-device verification on a Samsung Galaxy smartphone:
-- **Verified:** 2160p / 4K YouTube video extraction, multi-format stream analysis, download, MediaStore atomic publishing, and local playback.
-- **Pending Physical Validation:**
-  - Audio transcoding to MP3, M4A, and Opus formats under low-memory conditions.
-  - Video-only stream downloading without audio track merging.
-  - Background download cancellation and retry during network disconnection.
-  - SAF (Storage Access Framework) custom folder writing across non-Samsung OEM Android implementations.
+Core YouTube 4K video downloading, MediaStore publishing, and library playback have been validated on a Samsung Galaxy smartphone. Broader multi-device testing across audio transcoding (`M4A`/`MP3`/`Opus`), multi-language subtitle sidecars, large channel batch downloads, and unstable cellular/Wi-Fi handovers remains ongoing with each beta release.

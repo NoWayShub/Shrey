@@ -134,6 +134,10 @@ class YtDlpCollectionExtractor(
         var channelTitle: String? = null
         var channelCreator: String? = null
         var channelAvatar: String? = null
+        var channelBanner: String? = null
+        var channelDescription: String? = null
+        var channelHandle: String? = null
+        var channelFollowerCount: Long? = null
         var canonicalId: String? = null
         var anyHasMore = false
         var totalDeclared: Int? = 0
@@ -157,6 +161,10 @@ class YtDlpCollectionExtractor(
                     if (channelTitle == null) channelTitle = cleanChannelTitle(page.title)
                     if (channelCreator == null) channelCreator = page.creator
                     if (channelAvatar == null) channelAvatar = page.thumbnailUrl
+                    if (channelBanner == null) channelBanner = page.bannerUrl
+                    if (channelDescription == null) channelDescription = page.description
+                    if (channelHandle == null) channelHandle = page.channelHandle
+                    if (channelFollowerCount == null) channelFollowerCount = page.followerCount
                     if (canonicalId == null) canonicalId = page.canonicalId
                     allWarnings.addAll(page.warnings)
 
@@ -212,7 +220,11 @@ class YtDlpCollectionExtractor(
                 availableTabs = availableTabs,
                 unavailableTabNotes = unavailableNotes,
                 extractorKey = "YoutubeTab",
-                warnings = allWarnings.distinct()
+                warnings = allWarnings.distinct(),
+                description = channelDescription,
+                channelHandle = channelHandle ?: classified.channelIdentifier?.takeIf { it.startsWith("@") },
+                bannerUrl = channelBanner,
+                followerCount = channelFollowerCount
             )
         )
     }
@@ -243,13 +255,16 @@ class YtDlpCollectionExtractor(
         return try {
             withTimeout(COLLECTION_TIMEOUT_MS) {
                 withContext(Dispatchers.IO) {
+                    val cacheDir = engineCoordinator.getYtDlpCacheDir()
                     val request = YoutubeDLRequest(validated.normalizedUrl).apply {
+                        addOption("--yes-playlist")
                         addOption("--flat-playlist")
                         addOption("--dump-single-json")
                         addOption("--playlist-start", startIndex.toString())
                         addOption("--playlist-end", endIndex.toString())
                         addOption("--skip-download")
                         addOption("--no-exec")
+                        addOption("--cache-dir", cacheDir.absolutePath)
                         addOption("--ignore-errors")
                         addOption("--socket-timeout", "25")
                     }
@@ -258,11 +273,15 @@ class YtDlpCollectionExtractor(
                         YoutubeDL.getInstance().execute(request, processId, null)
                     }
 
-                    val stdout = response.out.orEmpty()
+                    val stdout = response.out.orEmpty().trim()
                     val stderr = response.err.orEmpty()
-                    if (stdout.isBlank()) {
+                    if (stdout.isBlank() || stdout.equals("null", ignoreCase = true)) {
                         return@withContext Result.failure(
-                            ErrorTranslator.translateMessage(stderr, IllegalStateException("Empty collection response"))
+                            ErrorTranslator.translateCollectionError(
+                                rawMessage = stderr.ifBlank { "Empty collection response" },
+                                isDynamicMix = classified.isDynamicMixPlaylist,
+                                throwable = IllegalStateException("Empty collection response")
+                            )
                         )
                     }
 
@@ -274,6 +293,14 @@ class YtDlpCollectionExtractor(
                         tab = tab,
                         warnings = extractWarnings(stderr)
                     )
+                    if (tab == null && preview.entries.isEmpty()) {
+                        return@withContext Result.failure(
+                            ErrorTranslator.translateCollectionError(
+                                rawMessage = stderr.ifBlank { "Playlist returned no videos" },
+                                isDynamicMix = classified.isDynamicMixPlaylist
+                            )
+                        )
+                    }
                     Result.success(preview)
                 }
             }
@@ -282,7 +309,13 @@ class YtDlpCollectionExtractor(
             throw ce
         } catch (t: Throwable) {
             runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }
-            Result.failure(ErrorTranslator.translate(t))
+            Result.failure(
+                ErrorTranslator.translateCollectionError(
+                    rawMessage = t.message.orEmpty(),
+                    isDynamicMix = classified.isDynamicMixPlaylist,
+                    throwable = t
+                )
+            )
         } finally {
             activeExtractionIds.remove(processId)
         }

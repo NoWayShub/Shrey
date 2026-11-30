@@ -79,5 +79,21 @@ class RoomDownloadRepository(
         dao.deleteById(downloadId)
     }
 
+    override suspend fun setHiddenFromDownloadsHistory(downloadId: String, hidden: Boolean) {
+        dao.setHiddenFromDownloadsHistory(downloadId, hidden)
+    }
+
+    override suspend fun clearDownloadsHistory(): Int {
+        val hiddenCompleted = dao.hideCompletedStandaloneFromDownloadsHistory()
+        val deletedFailed = dao.deleteFailedStandaloneHistory()
+        return hiddenCompleted + deletedFailed
+    }
+
+    override suspend fun setHiddenFromLibrary(downloadId: String, hidden: Boolean) {
+        dao.setHiddenFromLibrary(downloadId, hidden)
+    }
+
+    override suspend fun unhideAllFromLibrary(): Int = dao.unhideAllFromLibrary()
+
     override suspend fun reconcileInterruptedJobs(): Int = dao.markInFlightAsInterrupted()
 }

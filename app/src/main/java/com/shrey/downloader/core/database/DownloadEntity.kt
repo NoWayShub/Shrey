@@ -37,5 +37,7 @@ data class DownloadEntity(
     val retryCount: Int,
     val batchId: String? = null,
     val mediaId: String? = null,
-    val relativeSubfolder: String? = null
+    val relativeSubfolder: String? = null,
+    val hiddenFromDownloadsHistory: Boolean = false,
+    val hiddenFromLibrary: Boolean = false
 )
