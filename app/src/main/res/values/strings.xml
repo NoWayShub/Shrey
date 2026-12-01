@@ -1,7 +1,7 @@
 <resources>
     <string name="app_name">Shrey</string>
     <string name="app_tagline">Save what matters.</string>
-    <string name="app_version_display">Version 0.0.4-dev</string>
+    <string name="app_version_display">Version 0.0.5-beta</string>
 
     <!-- Navigation -->
     <string name="nav_home">Home</string>
