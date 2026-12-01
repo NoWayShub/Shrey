@@ -7,6 +7,7 @@ import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ProviderInfo
 import android.database.Cursor
 import android.database.MatrixCursor
 import android.graphics.drawable.Icon
@@ -178,6 +179,16 @@ class MediaStorageDeleteRobolectricTest {
         assertNull(repository.getDownload("ms-recoverable"))
     }
 
+    private fun registerSafProvider(authority: String, provider: FakeSafDocumentsProvider) {
+        val providerInfo = ProviderInfo().apply {
+            this.authority = authority
+            exported = true
+            grantUriPermissions = true
+        }
+        provider.attachInfo(context, providerInfo)
+        ShadowContentResolver.registerProviderInternal(authority, provider)
+    }
+
     @Test
     fun `SAF document deletion uses DocumentsContract and keeps DB record when write permission is revoked`() = runTest {
         val authority = "com.shrey.test.documents"
@@ -185,7 +196,7 @@ class MediaStorageDeleteRobolectricTest {
 
         // Case 1: Revoked permission throws SecurityException -> PermissionRequired and DB preserved
         val deniedProvider = FakeSafDocumentsProvider(allowDelete = false, throwSecurityOnQuery = true)
-        ShadowContentResolver.registerProviderInternal(authority, deniedProvider)
+        registerSafProvider(authority, deniedProvider)
         insertCompleted("saf-denied", safUri.toString())
 
         val deniedResult = queueManager.deleteDownloadedFileAndRecord("saf-denied")
@@ -195,7 +206,11 @@ class MediaStorageDeleteRobolectricTest {
 
         // Case 2: Valid persisted grant deletes via DocumentsContract.deleteDocument -> Success & DB removed
         val allowedProvider = FakeSafDocumentsProvider(allowDelete = true, throwSecurityOnQuery = false)
-        ShadowContentResolver.registerProviderInternal(authority, allowedProvider)
+        registerSafProvider(authority, allowedProvider)
+        context.contentResolver.takePersistableUriPermission(
+            safUri,
+            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        )
         insertCompleted("saf-ok", safUri.toString())
 
         val okResult = queueManager.deleteDownloadedFileAndRecord("saf-ok")
@@ -281,13 +296,13 @@ class MediaStorageDeleteRobolectricTest {
             )
             if (exists) {
                 val flags = if (allowDelete) DocumentsContract.Document.FLAG_SUPPORTS_DELETE else 0
-                cursor.addRow(arrayOf("primary:Shrey/clip.mp4", flags))
+                cursor.addRow(arrayOf<Any>("primary:Shrey/clip.mp4", flags))
             }
             return cursor
         }
 
         override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
-            if (method == DocumentsContract.METHOD_DELETE_DOCUMENT) {
+            if (method == "android:deleteDocument") {
                 deleteDocumentCalls++
                 if (!allowDelete) throw SecurityException("SAF delete denied")
                 exists = false
