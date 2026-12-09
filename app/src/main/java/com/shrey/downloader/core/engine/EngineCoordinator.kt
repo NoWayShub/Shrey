@@ -31,9 +31,9 @@ class EngineCoordinator(private val appContext: Context) {
         return dir
     }
 
-    suspend fun ensureInitialized(): Result<EngineDiagnostics> = initMutex.withLock {
+    suspend fun ensureInitialized(forceProbe: Boolean = false): Result<EngineDiagnostics> = initMutex.withLock {
         val current = _state.value
-        if (current is EngineState.Ready) {
+        if (!forceProbe && current is EngineState.Ready) {
             return@withLock Result.success(current.diagnostics)
         }
 
@@ -56,11 +56,39 @@ class EngineCoordinator(private val appContext: Context) {
                     initializationProbe = { true }
                 ).recoverInterruptedUpdateIfNeeded()
 
+                // Fast path on unchanged cold starts: when the APK, extracted yt-dlp archive,
+                // embedded Python, and QuickJS binaries match the exact fingerprint of a previously
+                // verified READY probe, skip redundant 6–9 MB SHA-256 hashing and 3 native
+                // subprocess spawns while still initializing YoutubeDL and FFmpeg in-process.
+                val preInitFingerprint = if (!forceProbe) {
+                    buildRuntimeFingerprint(appContext, activeBinary)
+                } else {
+                    null
+                }
+                val cachedDiagnostics = preInitFingerprint?.let {
+                    readCachedReadyDiagnostics(appContext, it)
+                }
+                if (cachedDiagnostics != null) {
+                    YoutubeDL.getInstance().init(appContext)
+                    var ffmpegReady = false
+                    try {
+                        FFmpeg.getInstance().init(appContext)
+                        ffmpegReady = true
+                    } catch (_: Throwable) {
+                        ffmpegReady = false
+                    }
+                    if (ffmpegReady) {
+                        _state.value = EngineState.Ready(cachedDiagnostics)
+                        return@withContext Result.success(cachedDiagnostics)
+                    }
+                    clearCachedReadyDiagnostics(appContext)
+                }
+
                 // youtubedl-android's init_ytdlp() only extracts R.raw.ytdlp when the destination file
                 // does not already exist. Remove stale or unpatched extracted binaries (including older
                 // 2026.10.26 installs or mismatched hashes) before init() so the bundled archive is
                 // unpacked cleanly, while preserving any newer verified engine update.
-                refreshBundledYtDlpIfStale(appContext)
+                val refreshResult = refreshBundledYtDlpIfStale(appContext)
 
                 YoutubeDL.getInstance().init(appContext)
                 var ffmpegReady = false
@@ -72,14 +100,23 @@ class EngineCoordinator(private val appContext: Context) {
                 }
 
                 val extractedBinary = getExtractedYtDlpFile(appContext)
-                val archiveInfo = YtDlpArchiveInspector.inspect(extractedBinary)
+                val archiveInfo = if (!refreshResult.wasDeleted && refreshResult.inspectedInfo != null) {
+                    refreshResult.inspectedInfo
+                } else {
+                    YtDlpArchiveInspector.inspect(extractedBinary)
+                }
                 val sitePackagesInfo = if (!archiveInfo.hasEjsSolverScripts) {
                     YtDlpArchiveInspector.inspectUnpackedSitePackages(getEmbeddedPythonLibDir(appContext))
                 } else {
                     null
                 }
                 val effectiveArchiveInfo = mergeArchiveAndSitePackagesInfo(archiveInfo, sitePackagesInfo)
-                val archiveSha256Short = YtDlpArchiveInspector.computeSha256(extractedBinary)?.take(12)
+                val fullArchiveSha256 = if (!refreshResult.wasDeleted && !refreshResult.extractedHash.isNullOrBlank()) {
+                    refreshResult.extractedHash
+                } else {
+                    YtDlpArchiveInspector.computeSha256(extractedBinary)
+                }
+                val archiveSha256Short = fullArchiveSha256?.take(12)
                 val resolvedVersion = effectiveArchiveInfo.ytDlpVersion
                     ?: runCatching { YoutubeDL.getInstance().version(appContext) }.getOrNull()
                     ?: BUNDLED_YT_DLP_VERSION
@@ -115,9 +152,19 @@ class EngineCoordinator(private val appContext: Context) {
                     ejsState = ejsReport.state,
                     ejsStatusLabel = ejsReport.statusLabel
                 )
+                val postInitFingerprint = buildRuntimeFingerprint(appContext, extractedBinary)
+                if (ffmpegReady &&
+                    ejsReport.state == EjsSolverDiagnosticState.READY &&
+                    postInitFingerprint != null
+                ) {
+                    writeCachedReadyDiagnostics(appContext, postInitFingerprint, diagnostics)
+                } else {
+                    clearCachedReadyDiagnostics(appContext)
+                }
                 _state.value = EngineState.Ready(diagnostics)
                 Result.success(diagnostics)
             } catch (t: Throwable) {
+                clearCachedReadyDiagnostics(appContext)
                 val err = ShreyError.EngineInitializationFailed(
                     details = t.message ?: t::class.java.simpleName
                 )
@@ -129,16 +176,23 @@ class EngineCoordinator(private val appContext: Context) {
 
     suspend fun retryInitialization(): Result<EngineDiagnostics> {
         initMutex.withLock {
+            clearCachedReadyDiagnostics(appContext)
             if (_state.value is EngineState.Failed) {
                 _state.value = EngineState.Idle
             }
         }
-        return ensureInitialized()
+        return ensureInitialized(forceProbe = true)
     }
 
-    private fun refreshBundledYtDlpIfStale(context: Context) {
+    private data class RefreshArchiveResult(
+        val inspectedInfo: YtDlpArchiveInfo? = null,
+        val extractedHash: String? = null,
+        val wasDeleted: Boolean = false
+    )
+
+    private fun refreshBundledYtDlpIfStale(context: Context): RefreshArchiveResult {
         val extractedFile = getExtractedYtDlpFile(context)
-        if (!extractedFile.exists()) return
+        if (!extractedFile.exists()) return RefreshArchiveResult()
 
         val existingInfo = YtDlpArchiveInspector.inspect(extractedFile)
         val needsHashComparison = existingInfo.ytDlpVersion == BUNDLED_YT_DLP_VERSION
@@ -164,6 +218,102 @@ class EngineCoordinator(private val appContext: Context) {
             )
         ) {
             extractedFile.delete()
+            return RefreshArchiveResult(wasDeleted = true)
+        }
+        return RefreshArchiveResult(
+            inspectedInfo = existingInfo,
+            extractedHash = extractedHash,
+            wasDeleted = false
+        )
+    }
+
+    private fun buildRuntimeFingerprint(context: Context, extractedBinary: File): String? {
+        if (!extractedBinary.exists() || extractedBinary.length() <= 0L) return null
+        val appInfo = context.applicationInfo ?: return null
+        val nativeLibDir = appInfo.nativeLibraryDir?.let { File(it) } ?: return null
+        val pythonBin = File(nativeLibDir, "libpython.so")
+        val pythonHome = getEmbeddedPythonHomeDir(context)
+        if (!pythonBin.exists() || !pythonBin.canExecute() || !pythonHome.exists()) return null
+
+        val quickJsFile = File(nativeLibDir, "libqjs.so").takeIf { it.exists() }
+            ?: File(nativeLibDir, "libquickjs.so").takeIf { it.exists() }
+            ?: return null
+        if (!quickJsFile.canExecute()) return null
+
+        val apkFile = appInfo.sourceDir?.let { File(it) }?.takeIf { it.exists() } ?: return null
+        return buildString {
+            append(PROBE_CACHE_SCHEMA_VERSION).append('|')
+            append(BUNDLED_YT_DLP_VERSION).append('|')
+            append(BUNDLED_EJS_VERSION).append('|')
+            append(BUNDLED_FFMPEG_VERSION).append('|')
+            append(apkFile.length()).append(':').append(apkFile.lastModified()).append('|')
+            append(extractedBinary.length()).append(':').append(extractedBinary.lastModified()).append('|')
+            append(pythonBin.length()).append(':').append(pythonBin.lastModified()).append('|')
+            append(quickJsFile.name).append(':').append(quickJsFile.length()).append(':').append(quickJsFile.lastModified())
+        }
+    }
+
+    private fun readCachedReadyDiagnostics(
+        context: Context,
+        expectedFingerprint: String
+    ): EngineDiagnostics? {
+        return runCatching {
+            val prefs = context.getSharedPreferences(PROBE_CACHE_PREFS_NAME, Context.MODE_PRIVATE)
+            val storedFingerprint = prefs.getString(KEY_CACHE_FINGERPRINT, null)
+            if (storedFingerprint != expectedFingerprint) return@runCatching null
+
+            val ytDlpVersion = prefs.getString(KEY_YT_DLP_VERSION, null)?.takeIf { it.isNotBlank() }
+                ?: return@runCatching null
+            val jsRuntimeNote = prefs.getString(KEY_JS_RUNTIME_NOTE, null)?.takeIf { it.isNotBlank() }
+                ?: return@runCatching null
+            val ejsStatusLabel = prefs.getString(KEY_EJS_STATUS_LABEL, null)?.takeIf { it.isNotBlank() }
+                ?: return@runCatching null
+
+            EngineDiagnostics(
+                ytDlpVersion = ytDlpVersion,
+                ffmpegAvailable = true,
+                jsRuntimeName = prefs.getString(KEY_JS_RUNTIME_NAME, null),
+                jsRuntimeNote = jsRuntimeNote,
+                pythonVersion = prefs.getString(KEY_PYTHON_VERSION, null),
+                ejsVersion = prefs.getString(KEY_EJS_VERSION, null),
+                ffmpegVersion = prefs.getString(KEY_FFMPEG_VERSION, BUNDLED_FFMPEG_VERSION) ?: BUNDLED_FFMPEG_VERSION,
+                ytDlpArchiveSha256Short = prefs.getString(KEY_ARCHIVE_SHA256_SHORT, null),
+                ejsInstalled = true,
+                ejsLoadable = true,
+                ejsExecutable = true,
+                ejsState = EjsSolverDiagnosticState.READY,
+                ejsStatusLabel = ejsStatusLabel
+            )
+        }.getOrNull()
+    }
+
+    private fun writeCachedReadyDiagnostics(
+        context: Context,
+        fingerprint: String,
+        diagnostics: EngineDiagnostics
+    ) {
+        runCatching {
+            context.getSharedPreferences(PROBE_CACHE_PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_CACHE_FINGERPRINT, fingerprint)
+                .putString(KEY_YT_DLP_VERSION, diagnostics.ytDlpVersion)
+                .putString(KEY_JS_RUNTIME_NAME, diagnostics.jsRuntimeName)
+                .putString(KEY_JS_RUNTIME_NOTE, diagnostics.jsRuntimeNote)
+                .putString(KEY_PYTHON_VERSION, diagnostics.pythonVersion)
+                .putString(KEY_EJS_VERSION, diagnostics.ejsVersion)
+                .putString(KEY_FFMPEG_VERSION, diagnostics.ffmpegVersion)
+                .putString(KEY_ARCHIVE_SHA256_SHORT, diagnostics.ytDlpArchiveSha256Short)
+                .putString(KEY_EJS_STATUS_LABEL, diagnostics.ejsStatusLabel)
+                .apply()
+        }
+    }
+
+    private fun clearCachedReadyDiagnostics(context: Context) {
+        runCatching {
+            context.getSharedPreferences(PROBE_CACHE_PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .clear()
+                .apply()
         }
     }
 
@@ -442,10 +592,21 @@ class EngineCoordinator(private val appContext: Context) {
     )
 
     companion object {
-        const val BUNDLED_YT_DLP_VERSION = "2026.11.23"
-        const val BUNDLED_EJS_VERSION = "0.8.0"
+        const val BUNDLED_YT_DLP_VERSION = "2026.12.06"
+        const val BUNDLED_EJS_VERSION = "0.9.0"
         const val BUNDLED_FFMPEG_VERSION = "7.1.1"
         private const val YT_DLP_CACHE_DIR_NAME = "yt-dlp-cache"
+        private const val PROBE_CACHE_PREFS_NAME = "shrey_engine_probe_cache"
+        private const val PROBE_CACHE_SCHEMA_VERSION = "v1"
+        private const val KEY_CACHE_FINGERPRINT = "fingerprint"
+        private const val KEY_YT_DLP_VERSION = "yt_dlp_version"
+        private const val KEY_JS_RUNTIME_NAME = "js_runtime_name"
+        private const val KEY_JS_RUNTIME_NOTE = "js_runtime_note"
+        private const val KEY_PYTHON_VERSION = "python_version"
+        private const val KEY_EJS_VERSION = "ejs_version"
+        private const val KEY_FFMPEG_VERSION = "ffmpeg_version"
+        private const val KEY_ARCHIVE_SHA256_SHORT = "archive_sha256_short"
+        private const val KEY_EJS_STATUS_LABEL = "ejs_status_label"
         private const val QUICKJS_PROBE_TIMEOUT_SECONDS = 3L
         private const val PYTHON_PROBE_TIMEOUT_SECONDS = 4L
         private val QUICKJS_VERSION_REGEX = Regex("""(?m)^QuickJS(?:-ng)?\s+version\s+(\S+)""")

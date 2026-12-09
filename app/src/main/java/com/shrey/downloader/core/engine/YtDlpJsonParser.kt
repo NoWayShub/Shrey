@@ -70,6 +70,7 @@ object YtDlpJsonParser {
         val uploadDate = json.optString("upload_date")
             .trim()
             .takeIf { it.length == 8 && it.all(Char::isDigit) }
+        val detectedLanguage = extractMediaLanguage(json)
 
         if (formats.isEmpty() && json.has("url") && !json.isNull("url")) {
             val singleExt = json.optString("ext").ifBlank { "mp4" }
@@ -110,7 +111,8 @@ object YtDlpJsonParser {
                 automaticSubtitles = automaticSubtitles,
                 description = description,
                 viewCount = viewCount,
-                uploadDate = uploadDate
+                uploadDate = uploadDate,
+                language = detectedLanguage
             )
         }
 
@@ -133,7 +135,8 @@ object YtDlpJsonParser {
             automaticSubtitles = automaticSubtitles,
             description = description,
             viewCount = viewCount,
-            uploadDate = uploadDate
+            uploadDate = uploadDate,
+            language = detectedLanguage
         )
     }
 
@@ -216,6 +219,24 @@ object YtDlpJsonParser {
             )
         }
         return result
+    }
+
+    private fun extractMediaLanguage(json: JSONObject): String? {
+        val rootLang = json.optString("language").trim()
+        if (rootLang.isNotBlank() && UrlValidator.isSafeSubtitleLanguage(rootLang)) {
+            return rootLang
+        }
+        val formats = json.optJSONArray("formats") ?: return null
+        for (i in 0 until formats.length()) {
+            val fmt = formats.optJSONObject(i) ?: continue
+            val acodec = cleanCodec(fmt.optString("acodec"))
+            if (acodec == null) continue
+            val fmtLang = fmt.optString("language").trim()
+            if (fmtLang.isNotBlank() && UrlValidator.isSafeSubtitleLanguage(fmtLang)) {
+                return fmtLang
+            }
+        }
+        return null
     }
 
     private fun cleanCodec(raw: String?): String? {

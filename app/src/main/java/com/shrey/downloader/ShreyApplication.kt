@@ -10,6 +10,7 @@ import com.shrey.downloader.core.update.UpdateWorkScheduler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.io.File
@@ -42,8 +43,11 @@ class ShreyApplication : Application(), ImageLoaderFactory {
                 runCatching { container.batchCoordinator.reconcileOnAppStart() }
             }
 
-            // Warm up yt-dlp / FFmpeg engine off the main thread so first Analyze is snappy
+            // Defer background yt-dlp / FFmpeg warm-up briefly so first-frame Compose layout
+            // and offline music startup get uncontested CPU/I/O. Active Analyze/Download calls
+            // still initialize immediately on demand via initMutex.
             launch {
+                delay(400L)
                 container.engineCoordinator.ensureInitialized()
             }
 

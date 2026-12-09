@@ -3,7 +3,9 @@ package com.shrey.downloader.core.engine
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.util.Log
 import com.shrey.downloader.core.storage.MediaStoragePublisher
+import com.shrey.downloader.core.utilities.Formatters
 import com.shrey.downloader.core.validation.UrlValidationResult
 import com.shrey.downloader.core.validation.UrlValidator
 import com.shrey.downloader.domain.model.AudioOutputFormat
@@ -90,6 +92,8 @@ class YtDlpDownloadEngine(
         withContext(Dispatchers.IO) {
             activeHttpCalls.remove(downloadId)?.cancel()
             runCatching { YoutubeDL.getInstance().destroyProcessById(downloadId) }
+            runCatching { YoutubeDL.getInstance().destroyProcessById("${downloadId}_sub_manual") }
+            runCatching { YoutubeDL.getInstance().destroyProcessById("${downloadId}_sub_auto") }
         }
     }
 
@@ -101,6 +105,21 @@ class YtDlpDownloadEngine(
         val validatedUrl = when (val check = UrlValidator.normalizeAndValidate(request.sourceUrl)) {
             is UrlValidationResult.Invalid -> return DownloadResult.Failure(check.error)
             is UrlValidationResult.Valid -> check.normalizedUrl
+        }
+
+        val host = Formatters.extractSafeHost(validatedUrl)
+        val remainingCooldown = HostRateLimitTracker.remainingCooldownSeconds(host)
+        if (remainingCooldown > 0L) {
+            Log.w(
+                TAG,
+                "stage=media_download outcome=cooldown_blocked host=$host id=${request.downloadId} remaining=${remainingCooldown}s"
+            )
+            return DownloadResult.Failure(
+                ShreyError.RateLimited(
+                    details = "Host cooldown active for $host (${remainingCooldown}s remaining)",
+                    retryAfterSeconds = remainingCooldown
+                )
+            )
         }
 
         if (!UrlValidator.isSafeFormatSelector(request.formatSelector)) {
@@ -217,23 +236,56 @@ class YtDlpDownloadEngine(
                     append(tail)
                 }
             }
-            return DownloadResult.Failure(
-                ErrorTranslator.translateMessage(combinedDiagnostics, t)
-            )
+            val translated = ErrorTranslator.translateMessage(combinedDiagnostics, t)
+            val finalError = if (translated is ShreyError.RateLimited) {
+                val appliedSeconds = HostRateLimitTracker.recordRateLimit(host, translated.retryAfterSeconds)
+                ShreyError.RateLimited(
+                    details = translated.technicalDetails,
+                    retryAfterSeconds = appliedSeconds
+                )
+            } else {
+                translated
+            }
+            val summary = ErrorTranslator.summarizeForLog(combinedDiagnostics, t, finalError)
+            Log.e(TAG, "stage=media_download outcome=error host=$host id=${request.downloadId} ${summary.toLogString()}")
+            return DownloadResult.Failure(finalError)
         }
 
         if (cancelledIds.contains(request.downloadId)) {
             return DownloadResult.Cancelled
         }
+        HostRateLimitTracker.recordSuccess(host)
 
-        val producedFile = findProducedMediaFile(workDir)
-            ?: return DownloadResult.Failure(
-                ShreyError.StorageWriteFailed("yt-dlp completed without producing a valid output file")
-            )
+        val preferredExt = if (request.mode == DownloadMode.AUDIO_ONLY) {
+            request.audioOutputFormat.extension.ifBlank { request.outputExtension }
+        } else {
+            request.outputExtension
+        }
+        val producedFile = findProducedMediaFile(workDir, preferredExt)
+            ?: run {
+                val listed = workDir.listFiles()
+                    ?.joinToString(", ") { "${it.extension.ifBlank { "noext" }}(${it.length()}B)" }
+                    .orEmpty()
+                Log.e(
+                    TAG,
+                    "No valid media output found id=${request.downloadId} mode=${request.mode} audioFmt=${request.audioOutputFormat} workFiles=[$listed]"
+                )
+                return DownloadResult.Failure(
+                    ShreyError.StorageWriteFailed(
+                        "yt-dlp completed without producing a valid output file [mode=${request.mode} audioFmt=${request.audioOutputFormat} files=$listed]"
+                    )
+                )
+            }
 
         if (producedFile.length() <= 0L) {
+            Log.e(
+                TAG,
+                "Produced media file is empty id=${request.downloadId} mode=${request.mode} ext=${producedFile.extension}"
+            )
             return DownloadResult.Failure(
-                ShreyError.StorageWriteFailed("Produced media file is empty")
+                ShreyError.StorageWriteFailed(
+                    "Produced media file is empty [mode=${request.mode} ext=${producedFile.extension}]"
+                )
             )
         }
 
@@ -248,7 +300,7 @@ class YtDlpDownloadEngine(
             )
         )
 
-        val actualExtension = producedFile.extension.ifBlank { request.outputExtension }
+        val actualExtension = producedFile.extension.ifBlank { preferredExt }
         val published = try {
             storagePublisher.publishFile(
                 sourceFile = producedFile,
@@ -259,10 +311,20 @@ class YtDlpDownloadEngine(
                 relativeSubfolder = request.relativeSubfolder
             )
         } catch (t: Throwable) {
+            Log.e(
+                TAG,
+                "Storage publish failed id=${request.downloadId} mode=${request.mode} audioFmt=${request.audioOutputFormat} ext=$actualExtension size=${producedFile.length()} customSaf=${!request.destinationTreeUri.isNullOrBlank()}: ${t::class.java.simpleName}: ${t.message}",
+                t
+            )
             return DownloadResult.Failure(translateStorageFailure(t))
         }
 
         val publishedSubtitles = mutableListOf<String>()
+        var associatedSubtitleUri: String? = null
+        var associatedSubtitleLanguage: String? = null
+        var associatedSubtitleFormat: String? = null
+        var associatedSubtitleIsAuto = false
+
         if (request.subtitleSelection.isEnabled &&
             (request.mode == DownloadMode.VIDEO_AUDIO || request.mode == DownloadMode.VIDEO_ONLY)
         ) {
@@ -286,6 +348,27 @@ class YtDlpDownloadEngine(
                     publishedSubtitles += savedSub.displayName
                 }
             }
+        } else if (request.mode == DownloadMode.AUDIO_ONLY && !cancelledIds.contains(request.downloadId)) {
+            val fetchedLyrics = runCatching {
+                fetchAndPersistAudioTimedSubtitles(
+                    validatedUrl = validatedUrl,
+                    request = request,
+                    workDir = workDir,
+                    cacheDir = cacheDir
+                )
+            }.onFailure { err ->
+                Log.w(
+                    TAG,
+                    "Non-fatal audio lyrics fetch failed id=${request.downloadId}: ${err::class.java.simpleName}: ${err.message}"
+                )
+            }.getOrNull()
+            if (fetchedLyrics != null) {
+                associatedSubtitleUri = fetchedLyrics.uriString
+                associatedSubtitleLanguage = fetchedLyrics.languageCode
+                associatedSubtitleFormat = fetchedLyrics.format
+                associatedSubtitleIsAuto = fetchedLyrics.isAutoGenerated
+                fetchedLyrics.sidecarDisplayName?.let { publishedSubtitles += it }
+            }
         }
 
         return DownloadResult.Success(
@@ -293,7 +376,212 @@ class YtDlpDownloadEngine(
             displayName = published.displayName,
             mimeType = published.mimeType,
             fileSizeBytes = published.sizeBytes,
-            subtitleDisplayNames = publishedSubtitles
+            subtitleDisplayNames = publishedSubtitles,
+            subtitleUri = associatedSubtitleUri,
+            subtitleLanguage = associatedSubtitleLanguage,
+            subtitleFormat = associatedSubtitleFormat,
+            subtitleIsAutoGenerated = associatedSubtitleIsAuto
+        )
+    }
+
+    private data class SavedAudioLyrics(
+        val uriString: String,
+        val languageCode: String?,
+        val format: String,
+        val isAutoGenerated: Boolean,
+        val sidecarDisplayName: String? = null
+    )
+
+    /**
+     * Best-effort, strictly non-fatal timed subtitle retrieval for audio downloads.
+     * Prefers manual subtitles over automatic captions and requests timing-rich formats
+     * (`json3/vtt/srv3/lrc/srt/best`) without converting to SRT so word-level timestamps survive.
+     */
+    private suspend fun fetchAndPersistAudioTimedSubtitles(
+        validatedUrl: String,
+        request: DownloadRequest,
+        workDir: File,
+        cacheDir: File
+    ): SavedAudioLyrics? {
+        if (cancelledIds.contains(request.downloadId)) return null
+        val host = Formatters.extractSafeHost(validatedUrl)
+        if (HostRateLimitTracker.remainingCooldownSeconds(host) > 0L) {
+            Log.w(TAG, "Skipping best-effort audio lyrics fetch id=${request.downloadId}: host cooldown active for $host")
+            return null
+        }
+
+        val explicitSelection = request.subtitleSelection.takeIf { it.isEnabled }
+        val fallbackLangs = AudioSubtitleSelector.buildFallbackLanguageCandidates(
+            preferredAudioLanguage = request.preferredAudioLanguage
+        )
+        val explicitLangs = explicitSelection?.languageCodes
+            ?.filter { UrlValidator.isSafeSubtitleLanguage(it) }
+            ?.distinct()
+            .orEmpty()
+
+        var chosenFile: File? = null
+        var isAutoGenerated = false
+        var preferredLangsForPick: List<String> = explicitLangs.ifEmpty { fallbackLangs }
+
+        // Pass 1: Manual subtitles first (unless MediaInfo explicitly indicated only auto captions exist)
+        if (explicitSelection == null || explicitSelection.mode == SubtitleMode.MANUAL) {
+            val manualLangs = if (explicitSelection?.mode == SubtitleMode.MANUAL && explicitLangs.isNotEmpty()) {
+                explicitLangs
+            } else {
+                fallbackLangs
+            }
+            val manualDir = File(workDir, "audio_subs_manual").apply { mkdirs() }
+            val manualPass = executeBestEffortSubtitlePass(
+                validatedUrl = validatedUrl,
+                host = host,
+                processId = "${request.downloadId}_sub_manual",
+                outputDir = manualDir,
+                cacheDir = cacheDir,
+                languages = manualLangs,
+                autoGenerated = false
+            )
+            if (manualPass.rateLimited) {
+                return null
+            }
+            chosenFile = AudioSubtitleSelector.pickBestSubtitleFile(manualPass.files, manualLangs)
+            if (chosenFile != null) {
+                isAutoGenerated = false
+                preferredLangsForPick = manualLangs
+            }
+        }
+
+        // Pass 2: Fall back to automatic captions ONLY when no matching manual subtitle was retrieved
+        if (chosenFile == null && !cancelledIds.contains(request.downloadId) &&
+            HostRateLimitTracker.remainingCooldownSeconds(host) == 0L
+        ) {
+            val autoLangs = if (explicitSelection?.mode == SubtitleMode.AUTO && explicitLangs.isNotEmpty()) {
+                explicitLangs
+            } else {
+                fallbackLangs
+            }
+            val autoDir = File(workDir, "audio_subs_auto").apply { mkdirs() }
+            val autoPass = executeBestEffortSubtitlePass(
+                validatedUrl = validatedUrl,
+                host = host,
+                processId = "${request.downloadId}_sub_auto",
+                outputDir = autoDir,
+                cacheDir = cacheDir,
+                languages = autoLangs,
+                autoGenerated = true
+            )
+            if (autoPass.rateLimited) {
+                return null
+            }
+            chosenFile = AudioSubtitleSelector.pickBestSubtitleFile(autoPass.files, autoLangs)
+            if (chosenFile != null) {
+                isAutoGenerated = true
+                preferredLangsForPick = autoLangs
+            }
+        }
+
+        val subtitleFile = chosenFile ?: return null
+        val subExt = subtitleFile.extension.lowercase().ifBlank { "vtt" }
+        val langSuffix = extractLanguageSuffixFromSubtitleFile(
+            file = subtitleFile,
+            fallbackLang = preferredLangsForPick.firstOrNull()
+        )
+
+        val offlineSaved = storagePublisher.publishOfflineAudioLyrics(
+            downloadId = request.downloadId,
+            sourceFile = subtitleFile,
+            languageTag = langSuffix,
+            extension = subExt
+        )
+
+        // When using a custom SAF folder, also save a sidecar copy alongside the audio file
+        val sidecarName = if (!request.destinationTreeUri.isNullOrBlank()) {
+            runCatching {
+                storagePublisher.publishSidecarSubtitle(
+                    sourceFile = subtitleFile,
+                    desiredTitle = request.mediaTitle,
+                    languageTag = langSuffix,
+                    extension = subExt,
+                    customTreeUriString = request.destinationTreeUri,
+                    relativeSubfolder = request.relativeSubfolder
+                ).displayName
+            }.getOrNull()
+        } else {
+            null
+        }
+
+        return SavedAudioLyrics(
+            uriString = offlineSaved.uriString,
+            languageCode = langSuffix,
+            format = subExt,
+            isAutoGenerated = isAutoGenerated,
+            sidecarDisplayName = sidecarName
+        )
+    }
+
+    private data class SubtitlePassResult(
+        val files: List<File>,
+        val rateLimited: Boolean = false
+    )
+
+    private suspend fun executeBestEffortSubtitlePass(
+        validatedUrl: String,
+        host: String,
+        processId: String,
+        outputDir: File,
+        cacheDir: File,
+        languages: List<String>,
+        autoGenerated: Boolean
+    ): SubtitlePassResult {
+        val validLangs = languages
+            .map { it.trim() }
+            .filter { UrlValidator.isSafeSubtitleLanguage(it) }
+            .distinct()
+        if (validLangs.isEmpty()) return SubtitlePassResult(emptyList())
+
+        val outputTemplate = File(outputDir, "media_output.%(ext)s").absolutePath
+        val subRequest = YoutubeDLRequest(validatedUrl).apply {
+            addOption("--skip-download")
+            addOption("--no-playlist")
+            addOption("--no-exec")
+            addOption("--no-mtime")
+            addOption("--cache-dir", cacheDir.absolutePath)
+            addOption("--socket-timeout", "15")
+            addOption("--retries", "1")
+            addOption("--ignore-errors")
+            if (autoGenerated) {
+                addOption("--write-auto-subs")
+            } else {
+                addOption("--write-subs")
+            }
+            addOption("--sub-langs", validLangs.joinToString(","))
+            addOption("--sub-format", AudioSubtitleSelector.TIMED_SUBTITLE_FORMAT_PRIORITY)
+            addOption("-o", outputTemplate)
+        }
+
+        var rateLimited = false
+        runCatching {
+            runInterruptible {
+                YoutubeDL.getInstance().execute(subRequest, processId)
+            }
+        }.onSuccess { response ->
+            val stderr = response.err.orEmpty()
+            if (stderr.isNotBlank() && ErrorTranslator.isExplicitHttp429(stderr.lowercase())) {
+                rateLimited = true
+                val retryAfter = ErrorTranslator.parseRetryAfterSeconds(stderr)
+                val applied = HostRateLimitTracker.recordRateLimit(host, retryAfter)
+                Log.w(TAG, "Best-effort subtitle pass hit HTTP 429 host=$host cooldown=${applied}s")
+            }
+        }.onFailure { err ->
+            val translated = ErrorTranslator.translate(err)
+            if (translated is ShreyError.RateLimited) {
+                rateLimited = true
+                val applied = HostRateLimitTracker.recordRateLimit(host, translated.retryAfterSeconds)
+                Log.w(TAG, "Best-effort subtitle pass rate-limited host=$host cooldown=${applied}s")
+            }
+        }
+        return SubtitlePassResult(
+            files = findProducedSubtitleFiles(outputDir),
+            rateLimited = rateLimited
         )
     }
 
@@ -306,6 +594,16 @@ class YtDlpDownloadEngine(
         val validatedUrl = when (val check = UrlValidator.normalizeAndValidate(thumbUrlRaw)) {
             is UrlValidationResult.Invalid -> return DownloadResult.Failure(check.error)
             is UrlValidationResult.Valid -> check.normalizedUrl
+        }
+        val host = Formatters.extractSafeHost(validatedUrl)
+        val remainingCooldown = HostRateLimitTracker.remainingCooldownSeconds(host)
+        if (remainingCooldown > 0L) {
+            return DownloadResult.Failure(
+                ShreyError.RateLimited(
+                    details = "Host cooldown active for $host (${remainingCooldown}s remaining)",
+                    retryAfterSeconds = remainingCooldown
+                )
+            )
         }
 
         onProgress(
@@ -331,8 +629,19 @@ class YtDlpDownloadEngine(
         call.execute().use { response ->
             if (!response.isSuccessful) {
                 val reason = response.message.takeIf { it.isNotBlank() }?.let { ": $it" }.orEmpty()
+                if (response.code == 429) {
+                    val retryAfter = response.header("Retry-After")?.trim()?.toLongOrNull()
+                    val appliedSeconds = HostRateLimitTracker.recordRateLimit(host, retryAfter)
+                    return DownloadResult.Failure(
+                        ShreyError.RateLimited(
+                            details = "Thumbnail HTTP Error 429$reason",
+                            retryAfterSeconds = appliedSeconds
+                        )
+                    )
+                }
                 throw IOException("Thumbnail HTTP Error ${response.code}$reason")
             }
+            HostRateLimitTracker.recordSuccess(host)
             // Validate final redirected URL as well to block SSRF redirects
             val finalUrl = response.request.url.toString()
             if (UrlValidator.normalizeAndValidate(finalUrl) is UrlValidationResult.Invalid) {
@@ -475,25 +784,35 @@ class YtDlpDownloadEngine(
 
     private fun translateStorageFailure(t: Throwable): ShreyError {
         if (t is ShreyError) return t
-        val msg = t.message.orEmpty()
-        val lower = msg.lowercase()
+        val rawDetails = "${t::class.java.simpleName}: ${t.message.orEmpty()}".trim().trimEnd(':')
+        val redacted = Formatters.redactTechnicalDiagnostics(rawDetails) ?: t::class.java.simpleName
+        val lower = rawDetails.lowercase()
         return if (lower.contains("enospc") || lower.contains("no space left")) {
-            ShreyError.InsufficientStorage(msg)
+            ShreyError.InsufficientStorage(redacted)
         } else {
-            ShreyError.StorageWriteFailed(msg.ifBlank { t::class.java.simpleName })
+            ShreyError.StorageWriteFailed(redacted)
         }
     }
 
-    private fun findProducedMediaFile(workDir: File): File? {
+    private fun findProducedMediaFile(workDir: File, preferredExtension: String? = null): File? {
         val ignoredExtensions = setOf("part", "ytdl", "temp", "tmp") + SUBTITLE_EXTENSIONS
-        return workDir.listFiles()
+        val candidates = workDir.listFiles()
             ?.filter { file ->
                 file.isFile &&
                     file.length() > 0L &&
                     file.extension.lowercase() !in ignoredExtensions &&
                     !file.name.endsWith(".part", ignoreCase = true)
             }
-            ?.maxByOrNull { it.length() }
+            .orEmpty()
+        if (candidates.isEmpty()) return null
+        val normalizedPreferred = preferredExtension?.trim()?.trimStart('.')?.lowercase().orEmpty()
+        if (normalizedPreferred.isNotBlank()) {
+            val matchingPreferred = candidates
+                .filter { it.extension.lowercase() == normalizedPreferred }
+                .maxByOrNull { it.length() }
+            if (matchingPreferred != null) return matchingPreferred
+        }
+        return candidates.maxByOrNull { it.length() }
     }
 
     private fun findProducedSubtitleFiles(workDir: File): List<File> {
@@ -509,6 +828,7 @@ class YtDlpDownloadEngine(
     }
 
     companion object {
+        private const val TAG = "YtDlpDownloadEngine"
         private const val MAX_THUMBNAIL_BYTES = 25L * 1024L * 1024L
         internal val SUBTITLE_EXTENSIONS = setOf("srt", "vtt", "ass", "ssa", "ttml", "lrc", "srv1", "srv2", "srv3", "json3")
 

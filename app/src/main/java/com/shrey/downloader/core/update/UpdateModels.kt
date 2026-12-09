@@ -126,7 +126,8 @@ data class AppUpdateStatus(
     val apkDownloadProgress: Float? = null,
     val verifiedApkUri: String? = null,
     val verificationStatusMessage: String? = null,
-    val verificationError: String? = null
+    val verificationError: String? = null,
+    val requiresFreshInstallForSigningChange: Boolean = false
 )
 
 data class UpdateSnapshot(

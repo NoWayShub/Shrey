@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import com.shrey.downloader.core.engine.CollectionExtractor
 import com.shrey.downloader.core.engine.ErrorTranslator
+import com.shrey.downloader.core.notifications.DownloadNotificationManager
 import com.shrey.downloader.core.storage.MediaStoragePublisher
 import com.shrey.downloader.core.validation.ClassifiedMediaUrl
 import com.shrey.downloader.core.validation.FilenameSanitizer
@@ -62,12 +63,14 @@ class BatchDownloadCoordinator(
     private val settingsDataStore: SettingsDataStore,
     private val collectionExtractor: CollectionExtractor? = null,
     private val isUnmeteredNetworkProvider: () -> Boolean = { checkUnmeteredNetwork(context) },
-    private val discoveryChunkSize: Int = CollectionExtractor.DEFAULT_PAGE_SIZE
+    private val discoveryChunkSize: Int = CollectionExtractor.DEFAULT_PAGE_SIZE,
+    private val notificationManager: DownloadNotificationManager? = null
 ) : DownloadLifecycleListener {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val scheduleMutex = Mutex()
     private val activeDiscoveryJobs = ConcurrentHashMap<String, Job>()
+    private val pendingTerminalJobs = ConcurrentHashMap<String, Job>()
 
     val batchesFlow: Flow<List<BatchWithItems>> = batchRepository.observeBatchesWithItems()
 
@@ -523,6 +526,7 @@ class BatchDownloadCoordinator(
                     status = BatchStatus.PAUSED,
                     lastError = "Waiting for Wi-Fi (Wi-Fi-only bulk mode enabled). Tap Resume Queue on Wi-Fi."
                 )
+                maybeNotifyBatchSummary(batch.batchId, pausedNote = "Waiting for Wi-Fi")
                 continue
             }
 
@@ -533,6 +537,7 @@ class BatchDownloadCoordinator(
                     status = BatchStatus.PAUSED,
                     lastError = "Paused — low device storage. Free up space and tap Resume Queue."
                 )
+                maybeNotifyBatchSummary(batch.batchId, pausedNote = "Low device storage")
                 return@withLock
             }
 
@@ -821,6 +826,10 @@ class BatchDownloadCoordinator(
         }
     }
 
+    override suspend fun awaitPendingBatchTransition(downloadId: String) {
+        pendingTerminalJobs.remove(downloadId)?.join()
+    }
+
     override fun onDownloadCompleted(
         downloadId: String,
         destinationUri: String,
@@ -828,7 +837,7 @@ class BatchDownloadCoordinator(
         mimeType: String,
         fileSizeBytes: Long
     ) {
-        scope.launch {
+        val job = scope.launch {
             val item = batchRepository.getItemByDownloadId(downloadId)
             if (item != null) {
                 batchRepository.markItemCompleted(
@@ -842,11 +851,15 @@ class BatchDownloadCoordinator(
             }
             // Freeing the global slot allows either this batch or any waiting batch to proceed.
             scheduleNextItem(item?.batchId)
+            if (item != null) {
+                maybeNotifyBatchSummary(item.batchId)
+            }
         }
+        trackTerminalJob(downloadId, job)
     }
 
     override fun onDownloadFailed(downloadId: String, error: ShreyError) {
-        scope.launch {
+        val job = scope.launch {
             val item = batchRepository.getItemByDownloadId(downloadId)
             if (item != null) {
                 batchRepository.markItemFailed(
@@ -872,6 +885,7 @@ class BatchDownloadCoordinator(
                         lastError = "${error.title}: ${error.userMessage}"
                     )
                     batchRepository.recomputeAndSaveBatchAggregates(item.batchId, explicitError = error.userMessage)
+                    maybeNotifyBatchSummary(item.batchId, pausedNote = error.title)
                     return@launch
                 } else {
                     // Nonfatal per-item failure: continue cleanly with remaining items
@@ -879,11 +893,15 @@ class BatchDownloadCoordinator(
                 }
             }
             scheduleNextItem(item?.batchId)
+            if (item != null) {
+                maybeNotifyBatchSummary(item.batchId)
+            }
         }
+        trackTerminalJob(downloadId, job)
     }
 
     override fun onDownloadCancelled(downloadId: String) {
-        scope.launch {
+        val job = scope.launch {
             val item = batchRepository.getItemByDownloadId(downloadId)
             if (item != null) {
                 batchRepository.markItemCancelled(item.itemId)
@@ -891,6 +909,61 @@ class BatchDownloadCoordinator(
             }
             scheduleNextItem(item?.batchId)
         }
+        trackTerminalJob(downloadId, job)
+    }
+
+    override fun onDownloadInterrupted(downloadId: String, reason: String) {
+        val job = scope.launch {
+            val item = batchRepository.getItemByDownloadId(downloadId) ?: return@launch
+            activeDiscoveryJobs.remove(item.batchId)?.cancel()
+            val currentBatch = batchRepository.getBatch(item.batchId)
+            if (currentBatch != null && currentBatch.discoveryStatus == DiscoveryStatus.RUNNING) {
+                batchRepository.updateDiscoveryStatus(
+                    batchId = item.batchId,
+                    discoveryStatus = DiscoveryStatus.PAUSED,
+                    discoveryError = reason
+                )
+            }
+            // Return the interrupted item cleanly to QUEUED and pause the batch so tapping Resume
+            // continues without losing progress or fighting Android during an OS timeout.
+            batchRepository.requeueSingleItem(item.itemId)
+            batchRepository.updateBatchStatus(
+                batchId = item.batchId,
+                status = BatchStatus.PAUSED,
+                lastError = reason
+            )
+            batchRepository.recomputeAndSaveBatchAggregates(item.batchId, explicitError = reason)
+            maybeNotifyBatchSummary(item.batchId, pausedNote = "Interrupted by system — tap Resume")
+        }
+        trackTerminalJob(downloadId, job)
+    }
+
+    private fun trackTerminalJob(downloadId: String, job: Job) {
+        pendingTerminalJobs[downloadId] = job
+        job.invokeOnCompletion {
+            pendingTerminalJobs.remove(downloadId, job)
+        }
+    }
+
+    private suspend fun maybeNotifyBatchSummary(batchId: String, pausedNote: String? = null) {
+        val notifier = notificationManager ?: return
+        val updated = batchRepository.getBatch(batchId) ?: return
+        val shouldNotify = !pausedNote.isNullOrBlank() ||
+            updated.status == BatchStatus.COMPLETED ||
+            updated.status == BatchStatus.COMPLETED_WITH_ERRORS ||
+            updated.status == BatchStatus.FAILED
+        if (!shouldNotify) return
+        val notificationsEnabled = runCatching {
+            settingsDataStore.settingsFlow.first().notificationsEnabled
+        }.getOrDefault(true)
+        notifier.showBatchSummaryNotification(
+            batchId = updated.batchId,
+            title = updated.displayName,
+            completedCount = updated.completedCount,
+            failedCount = updated.failedCount,
+            pausedNote = pausedNote,
+            notificationsEnabled = notificationsEnabled
+        )
     }
 
     companion object {

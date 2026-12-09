@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.util.Log
 import androidx.core.content.ContextCompat
 import com.shrey.downloader.core.notifications.DownloadNotificationManager
 import com.shrey.downloader.core.storage.FileDeleteResult
@@ -20,7 +21,10 @@ import com.shrey.downloader.domain.model.ShreyError
 import com.shrey.downloader.domain.model.SubtitleMode
 import com.shrey.downloader.domain.model.SubtitleSelection
 import com.shrey.downloader.domain.repository.DownloadEngine
+import java.lang.ref.WeakReference
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -51,6 +55,19 @@ interface DownloadLifecycleListener {
     )
     fun onDownloadFailed(downloadId: String, error: ShreyError)
     fun onDownloadCancelled(downloadId: String)
+
+    /**
+     * Notifies listeners that an active transfer was interrupted by Android (e.g. FGS timeout or
+     * unexpected OS service teardown) so batches pause cleanly instead of immediately re-starting.
+     */
+    fun onDownloadInterrupted(downloadId: String, reason: String) {}
+
+    /**
+     * Suspends briefly until any batch transition triggered by [downloadId]'s terminal state
+     * (such as enqueuing the next playlist/channel item) has persisted to Room.
+     * Prevents [ShreyDownloadService] from stopping prematurely between consecutive batch items.
+     */
+    suspend fun awaitPendingBatchTransition(downloadId: String) {}
 }
 
 class DownloadQueueManager(
@@ -63,6 +80,8 @@ class DownloadQueueManager(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val processorMutex = Mutex()
+    private val initializedOnAppStart = AtomicBoolean(false)
+    private val stopLoopOnSystemInterruption = AtomicBoolean(false)
     private var processorJob: Job? = null
 
     @Volatile
@@ -71,6 +90,13 @@ class DownloadQueueManager(
     private var activeJob: Job? = null
     @Volatile
     private var lifecycleListener: DownloadLifecycleListener? = null
+    @Volatile
+    private var hostingServiceRef: WeakReference<ShreyDownloadService>? = null
+    @Volatile
+    private var workerNotificationUpdater: (suspend (ActiveTransferState) -> Unit)? = null
+
+    private val explicitlyCancelledIds = ConcurrentHashMap.newKeySet<String>()
+    private val systemInterruptedIds = ConcurrentHashMap.newKeySet<String>()
 
     private val subtitleSelections = ConcurrentHashMap<String, SubtitleSelection>()
     private val subtitlePrefs by lazy {
@@ -88,40 +114,89 @@ class DownloadQueueManager(
         lifecycleListener = listener
     }
 
-    fun isTransferActive(): Boolean = activeDownloadId != null
+    fun isTransferActive(): Boolean = activeDownloadId != null || processorJob?.isActive == true
+
+    fun isForegroundServiceHosting(): Boolean = hostingServiceRef?.get() != null
+
+    suspend fun hasActiveOrQueuedWork(): Boolean {
+        return activeDownloadId != null || repository.getNextQueued() != null
+    }
 
     suspend fun hasActiveOrPendingStandaloneDownload(): Boolean =
         repository.countActiveOrQueuedStandalone() > 0
 
+    internal fun onForegroundServiceStarted(service: ShreyDownloadService) {
+        hostingServiceRef = WeakReference(service)
+    }
+
+    internal fun onForegroundServiceDestroyed(
+        service: ShreyDownloadService,
+        expectedStop: Boolean
+    ) {
+        if (hostingServiceRef?.get() === service) {
+            hostingServiceRef = null
+        }
+        if (!expectedStop) {
+            val currentId = activeDownloadId
+            if (currentId != null && !explicitlyCancelledIds.contains(currentId)) {
+                Log.w(TAG, "Foreground download service destroyed unexpectedly during id=$currentId; recording recoverable interruption")
+                interruptActiveTransfer(
+                    downloadId = currentId,
+                    userMessage = "Background download was interrupted by the system. Tap Retry to download again.",
+                    technicalReason = "ShreyDownloadService destroyed unexpectedly while transfer was active",
+                    postNotification = true
+                )
+            }
+        }
+    }
+
     fun initializeOnAppStart() {
+        if (!initializedOnAppStart.compareAndSet(false, true)) return
         scope.launch {
+            // Never disturb an active background transfer when the UI reconnects in a warm process.
+            if (isTransferActive()) return@launch
             repository.reconcileInterruptedJobs()
-            // Resume any cleanly QUEUED items if present
             if (repository.getNextQueued() != null) {
-                triggerQueueProcessing()
+                stopLoopOnSystemInterruption.set(false)
+                ensureBackgroundExecutionStarted()
             }
         }
     }
 
     suspend fun enqueue(request: DownloadRequest): String {
+        stopLoopOnSystemInterruption.set(false)
+        explicitlyCancelledIds.remove(request.downloadId)
+        systemInterruptedIds.remove(request.downloadId)
         if (request.subtitleSelection.isEnabled) {
             saveSubtitleSelection(request.downloadId, request.subtitleSelection)
         } else {
             clearSubtitleSelection(request.downloadId)
         }
         val id = repository.enqueue(request)
-        startForegroundServiceSafely()
-        triggerQueueProcessing()
+        ensureBackgroundExecutionStarted()
         return id
     }
 
     suspend fun retry(downloadId: String) {
-        val retried = repository.prepareRetry(downloadId) ?: return
-        startForegroundServiceSafely()
-        triggerQueueProcessing()
+        if (activeDownloadId == downloadId) return
+        val existing = repository.getDownload(downloadId) ?: return
+        if (existing.stage == DownloadStage.QUEUED) {
+            ensureBackgroundExecutionStarted()
+            return
+        }
+        stopLoopOnSystemInterruption.set(false)
+        explicitlyCancelledIds.remove(downloadId)
+        systemInterruptedIds.remove(downloadId)
+        val currentSettings = settingsDataStore.settingsFlow.first()
+        repository.prepareRetry(
+            downloadId = downloadId,
+            updatedDestinationTreeUri = currentSettings.customDestinationUri
+        ) ?: return
+        ensureBackgroundExecutionStarted()
     }
 
     suspend fun cancel(downloadId: String) {
+        explicitlyCancelledIds.add(downloadId)
         val isCurrent = activeDownloadId == downloadId
         if (isCurrent) {
             downloadEngine.cancel(downloadId)
@@ -135,6 +210,8 @@ class DownloadQueueManager(
         if (activeDownloadId == downloadId) {
             cancel(downloadId)
         }
+        val existing = repository.getDownload(downloadId)
+        storagePublisher.deleteOfflineAudioLyrics(existing?.subtitleUri)
         clearSubtitleSelection(downloadId)
         repository.removeFromHistory(downloadId)
     }
@@ -175,6 +252,8 @@ class DownloadQueueManager(
     }
 
     suspend fun removeMissingRecord(downloadId: String) {
+        val existing = repository.getDownload(downloadId)
+        storagePublisher.deleteOfflineAudioLyrics(existing?.subtitleUri)
         clearSubtitleSelection(downloadId)
         repository.removeFromHistory(downloadId)
     }
@@ -190,6 +269,7 @@ class DownloadQueueManager(
         val item = repository.getDownload(downloadId) ?: return FileDeleteResult.Success(alreadyMissing = true)
         val result = storagePublisher.deletePublishedUriWithResult(item.destinationUri)
         if (result is FileDeleteResult.Success) {
+            storagePublisher.deleteOfflineAudioLyrics(item.subtitleUri)
             clearSubtitleSelection(downloadId)
             repository.removeFromHistory(downloadId)
         }
@@ -218,6 +298,7 @@ class DownloadQueueManager(
             requiresReDeleteAfterGrant = requiresReDeleteAfterGrant
         )
         if (result is FileDeleteResult.Success) {
+            storagePublisher.deleteOfflineAudioLyrics(item.subtitleUri)
             clearSubtitleSelection(downloadId)
             repository.removeFromHistory(downloadId)
         }
@@ -225,40 +306,124 @@ class DownloadQueueManager(
     }
 
     fun handleServiceTimeout() {
-        val currentId = activeDownloadId
-        if (currentId != null) {
-            scope.launch {
-                downloadEngine.cancel(currentId)
-                activeJob?.cancel()
-                repository.markFailed(
-                    downloadId = currentId,
-                    userError = "Background transfer time limit reached. Tap Retry to resume.",
-                    technicalError = "Android foreground service dataSync timeout reached"
+        val currentId = activeDownloadId ?: return
+        interruptActiveTransfer(
+            downloadId = currentId,
+            userMessage = "Background transfer time limit reached. Tap Retry to download again.",
+            technicalReason = "Android foreground service dataSync timeout reached",
+            postNotification = true
+        )
+    }
+
+    internal fun handleWorkerStoppedUnexpectedly() {
+        val currentId = activeDownloadId ?: return
+        if (explicitlyCancelledIds.contains(currentId)) return
+        interruptActiveTransfer(
+            downloadId = currentId,
+            userMessage = "Background download was stopped by Android battery policy. Tap Retry to download again.",
+            technicalReason = "WorkManager background download worker cancelled by system",
+            postNotification = true
+        )
+    }
+
+    private fun interruptActiveTransfer(
+        downloadId: String,
+        userMessage: String,
+        technicalReason: String,
+        postNotification: Boolean
+    ) {
+        stopLoopOnSystemInterruption.set(true)
+        systemInterruptedIds.add(downloadId)
+        scope.launch {
+            val existing = repository.getDownload(downloadId)
+            val activeTitle = _activeTransfer.value?.takeIf { it.downloadId == downloadId }?.title
+                ?: existing?.title
+                ?: "Download"
+            runCatching { downloadEngine.cancel(downloadId) }
+            activeJob?.cancel()
+            repository.markInterrupted(
+                downloadId = downloadId,
+                userError = userMessage,
+                technicalError = technicalReason
+            )
+            lifecycleListener?.onDownloadInterrupted(
+                downloadId = downloadId,
+                reason = userMessage
+            )
+            // BatchDownloadCoordinator posts a single batch-paused summary for batch items;
+            // standalone transfers post their own interrupted notification directly.
+            if (postNotification && existing?.batchId == null) {
+                val settings = runCatching { settingsDataStore.settingsFlow.first() }.getOrNull()
+                notificationManager.showFailedNotification(
+                    downloadId = downloadId,
+                    title = activeTitle,
+                    reason = "Interrupted — tap Retry",
+                    notificationsEnabled = settings?.notificationsEnabled ?: true
                 )
             }
         }
     }
 
-    private fun triggerQueueProcessing() {
+    internal fun triggerQueueProcessing() {
         scope.launch {
             processorMutex.withLock {
                 if (processorJob?.isActive == true) return@withLock
+                stopLoopOnSystemInterruption.set(false)
                 processorJob = scope.launch {
-                    processQueueLoop()
+                    processQueueLoop(stopServiceWhenDone = true)
                 }
             }
         }
     }
 
-    private suspend fun processQueueLoop() {
-        while (true) {
-            val next = repository.getNextQueued() ?: break
-            val hydrated = attachSavedSubtitleSelection(next)
-            runSingleDownload(hydrated)
+    /**
+     * Entry point for [ShreyDownloadWorker] when WorkManager acts as the background host.
+     * Shares [processorMutex] so it never competes with [ShreyDownloadService] or duplicates jobs.
+     */
+    internal suspend fun processQueueFromWorker(
+        onForegroundUpdate: suspend (ActiveTransferState) -> Unit
+    ) {
+        val joinedExisting = processorMutex.withLock {
+            workerNotificationUpdater = onForegroundUpdate
+            val existing = processorJob
+            if (existing?.isActive == true) {
+                existing
+            } else {
+                stopLoopOnSystemInterruption.set(false)
+                val workerDrivenJob = scope.launch {
+                    processQueueLoop(stopServiceWhenDone = false)
+                }
+                processorJob = workerDrivenJob
+                workerDrivenJob
+            }
         }
-        _activeTransfer.value = null
-        notificationManager.cancelActiveNotification()
-        stopForegroundServiceSafely()
+        try {
+            joinedExisting.join()
+        } finally {
+            workerNotificationUpdater = null
+        }
+    }
+
+    private suspend fun processQueueLoop(stopServiceWhenDone: Boolean) {
+        try {
+            while (!stopLoopOnSystemInterruption.get()) {
+                val next = repository.getNextQueued() ?: break
+                val hydrated = attachSavedSubtitleSelection(next)
+                runSingleDownload(hydrated)
+                if (stopLoopOnSystemInterruption.get()) break
+                // Give BatchDownloadCoordinator a deterministic chance to enqueue the next item
+                // of an active playlist/channel BEFORE we conclude the queue is empty and stop
+                // the foreground service.
+                lifecycleListener?.awaitPendingBatchTransition(hydrated.downloadId)
+            }
+        } finally {
+            _activeTransfer.value = null
+            notificationManager.cancelActiveNotification()
+            if (stopServiceWhenDone) {
+                stopForegroundServiceSafely()
+                ShreyDownloadWorker.cancelFallback(context)
+            }
+        }
     }
 
     private suspend fun runSingleDownload(request: DownloadRequest) {
@@ -274,26 +439,43 @@ class DownloadQueueManager(
                 technicalError = networkCheckError.technicalDetails
             )
             lifecycleListener?.onDownloadFailed(request.downloadId, networkCheckError)
-            notificationManager.showFailedNotification(
-                downloadId = request.downloadId,
-                title = request.mediaTitle,
-                reason = networkCheckError.title,
-                notificationsEnabled = settings.notificationsEnabled
-            )
+            if (request.batchId == null) {
+                notificationManager.showFailedNotification(
+                    downloadId = request.downloadId,
+                    title = request.mediaTitle,
+                    reason = networkCheckError.title,
+                    notificationsEnabled = settings.notificationsEnabled
+                )
+            }
             activeDownloadId = null
             return
         }
+
+        val initialProgress = DownloadProgress(
+            downloadId = request.downloadId,
+            stage = DownloadStage.PREPARING,
+            progressPercent = null,
+            message = "Preparing download…"
+        )
+        val initialTransfer = ActiveTransferState(
+            downloadId = request.downloadId,
+            title = request.mediaTitle,
+            progress = initialProgress
+        )
+        _activeTransfer.value = initialTransfer
+        postOngoingNotification(initialTransfer, settings.notificationsEnabled)
 
         var lastDbUpdateMs = 0L
         var lastStage: DownloadStage? = null
 
         val job = scope.launch {
             val result = downloadEngine.download(request) { progress ->
-                _activeTransfer.value = ActiveTransferState(
+                val transferState = ActiveTransferState(
                     downloadId = request.downloadId,
                     title = request.mediaTitle,
                     progress = progress
                 )
+                _activeTransfer.value = transferState
                 val now = System.currentTimeMillis()
                 val stageChanged = progress.stage != lastStage
                 if (stageChanged || now - lastDbUpdateMs >= 350L) {
@@ -301,19 +483,22 @@ class DownloadQueueManager(
                     lastStage = progress.stage
                     scope.launch {
                         repository.updateProgress(progress)
+                        workerNotificationUpdater?.invoke(transferState)
                     }
                     lifecycleListener?.onDownloadProgress(progress)
-                    notificationManager.updateActiveNotification(
-                        downloadId = request.downloadId,
-                        title = request.mediaTitle,
-                        progress = progress,
-                        notificationsEnabled = settings.notificationsEnabled
-                    )
+                    postOngoingNotification(transferState, settings.notificationsEnabled)
                 }
+            }
+
+            // If a system timeout or unexpected service teardown already recorded INTERRUPTED,
+            // do not overwrite that status with CANCELLED or FAILED.
+            if (systemInterruptedIds.remove(request.downloadId)) {
+                return@launch
             }
 
             when (result) {
                 is DownloadResult.Success -> {
+                    explicitlyCancelledIds.remove(request.downloadId)
                     repository.markCompleted(
                         downloadId = request.downloadId,
                         destinationUri = result.destinationUri,
@@ -321,6 +506,15 @@ class DownloadQueueManager(
                         mimeType = result.mimeType,
                         fileSizeBytes = result.fileSizeBytes
                     )
+                    if (!result.subtitleUri.isNullOrBlank()) {
+                        repository.updateSubtitleMetadata(
+                            downloadId = request.downloadId,
+                            subtitleUri = result.subtitleUri,
+                            subtitleLanguage = result.subtitleLanguage,
+                            subtitleFormat = result.subtitleFormat,
+                            subtitleIsAutoGenerated = result.subtitleIsAutoGenerated
+                        )
+                    }
                     lifecycleListener?.onDownloadCompleted(
                         downloadId = request.downloadId,
                         destinationUri = result.destinationUri,
@@ -328,37 +522,93 @@ class DownloadQueueManager(
                         mimeType = result.mimeType,
                         fileSizeBytes = result.fileSizeBytes
                     )
-                    notificationManager.showCompletedNotification(
-                        downloadId = request.downloadId,
-                        title = request.mediaTitle,
-                        notificationsEnabled = settings.notificationsEnabled
-                    )
+                    // Avoid notification spam during multi-item playlists/channels:
+                    // BatchDownloadCoordinator posts a single batch summary notification.
+                    if (request.batchId == null) {
+                        notificationManager.showCompletedNotification(
+                            downloadId = request.downloadId,
+                            title = request.mediaTitle,
+                            notificationsEnabled = settings.notificationsEnabled
+                        )
+                    }
                 }
                 DownloadResult.Cancelled -> {
+                    explicitlyCancelledIds.remove(request.downloadId)
                     repository.markCancelled(request.downloadId)
                     lifecycleListener?.onDownloadCancelled(request.downloadId)
                 }
                 is DownloadResult.Failure -> {
-                    repository.markFailed(
-                        downloadId = request.downloadId,
-                        userError = result.error.userMessage,
-                        technicalError = result.error.technicalDetails
-                    )
-                    lifecycleListener?.onDownloadFailed(request.downloadId, result.error)
-                    notificationManager.showFailedNotification(
-                        downloadId = request.downloadId,
-                        title = request.mediaTitle,
-                        reason = result.error.title,
-                        notificationsEnabled = settings.notificationsEnabled
-                    )
+                    if (explicitlyCancelledIds.remove(request.downloadId)) {
+                        repository.markCancelled(request.downloadId)
+                        lifecycleListener?.onDownloadCancelled(request.downloadId)
+                    } else {
+                        repository.markFailed(
+                            downloadId = request.downloadId,
+                            userError = result.error.userMessage,
+                            technicalError = result.error.technicalDetails
+                        )
+                        lifecycleListener?.onDownloadFailed(request.downloadId, result.error)
+                        if (request.batchId == null) {
+                            notificationManager.showFailedNotification(
+                                downloadId = request.downloadId,
+                                title = request.mediaTitle,
+                                reason = result.error.title,
+                                notificationsEnabled = settings.notificationsEnabled
+                            )
+                        }
+                    }
                 }
             }
         }
 
         activeJob = job
-        job.join()
-        activeJob = null
-        activeDownloadId = null
+        try {
+            job.join()
+        } catch (ce: CancellationException) {
+            throw ce
+        } finally {
+            activeJob = null
+            activeDownloadId = null
+        }
+    }
+
+    private fun postOngoingNotification(
+        transfer: ActiveTransferState,
+        notificationsEnabled: Boolean
+    ) {
+        if (isForegroundServiceHosting()) {
+            notificationManager.updateForegroundServiceNotification(
+                downloadId = transfer.downloadId,
+                title = transfer.title,
+                progress = transfer.progress
+            )
+        } else {
+            notificationManager.updateActiveNotification(
+                downloadId = transfer.downloadId,
+                title = transfer.title,
+                progress = transfer.progress,
+                notificationsEnabled = notificationsEnabled
+            )
+        }
+    }
+
+    private fun ensureBackgroundExecutionStarted() {
+        // If ShreyDownloadService is already hosting or the queue loop is running inside it,
+        // simply wake the single-flight loop without attempting a redundant FGS start.
+        if (isForegroundServiceHosting()) {
+            triggerQueueProcessing()
+            return
+        }
+
+        val startedFgs = startForegroundServiceSafely()
+        if (startedFgs) {
+            triggerQueueProcessing()
+        } else {
+            // Android 12–16 blocked startForegroundService() from background (e.g.
+            // ForegroundServiceStartNotAllowedException). Hand off cleanly to WorkManager.
+            Log.w(TAG, "Direct FGS start blocked; scheduling WorkManager download fallback")
+            ShreyDownloadWorker.enqueueFallback(context)
+        }
     }
 
     private fun checkNetworkPolicy(allowMobileData: Boolean): ShreyError? {
@@ -379,16 +629,25 @@ class DownloadQueueManager(
         return null
     }
 
-    private fun startForegroundServiceSafely() {
-        runCatching {
+    private fun startForegroundServiceSafely(): Boolean {
+        return runCatching {
             val intent = Intent(context, ShreyDownloadService::class.java).apply {
                 action = ShreyDownloadService.ACTION_START_QUEUE
             }
             ContextCompat.startForegroundService(context, intent)
+            true
+        }.getOrElse { err ->
+            Log.w(TAG, "startForegroundService failed: ${err::class.java.simpleName}: ${err.message}")
+            false
         }
     }
 
     private fun stopForegroundServiceSafely() {
+        val activeService = hostingServiceRef?.get()
+        if (activeService != null) {
+            activeService.requestCleanStop()
+            return
+        }
         runCatching {
             context.stopService(Intent(context, ShreyDownloadService::class.java))
         }
@@ -431,6 +690,7 @@ class DownloadQueueManager(
     }
 
     companion object {
+        private const val TAG = "DownloadQueueManager"
         private const val SUBTITLE_PREFS_NAME = "shrey_subtitle_requests"
         private const val LABEL_SEPARATOR = "\u001F"
 

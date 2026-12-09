@@ -47,12 +47,15 @@ proguard/
 *.keystore
 *.key
 *.p12
+*.pfx
 *.bks
 *.pem
 *.pk8
+*.shreybak
 debug.keystore
 release.keystore
 signing.properties
+*signing*.properties
 
 # Secrets and environment files
 .env

@@ -1,5 +1,7 @@
 package com.shrey.downloader.core.engine
 
+import android.util.Log
+import com.shrey.downloader.core.utilities.Formatters
 import com.shrey.downloader.core.validation.UrlValidationResult
 import com.shrey.downloader.core.validation.UrlValidator
 import com.shrey.downloader.domain.model.MediaInfo
@@ -27,15 +29,35 @@ class YtDlpMediaExtractor(
             is UrlValidationResult.Valid -> result
         }
 
+        val host = Formatters.extractSafeHost(validated.normalizedUrl)
+        val remainingCooldown = HostRateLimitTracker.remainingCooldownSeconds(host)
+        if (remainingCooldown > 0L) {
+            Log.w(
+                TAG,
+                "stage=single_extract outcome=cooldown_blocked host=$host remaining=${remainingCooldown}s"
+            )
+            return Result.failure(
+                ShreyError.RateLimited(
+                    details = "Host cooldown active for $host (${remainingCooldown}s remaining)",
+                    retryAfterSeconds = remainingCooldown
+                )
+            )
+        }
+
         val initResult = engineCoordinator.ensureInitialized()
         if (initResult.isFailure) {
             val err = initResult.exceptionOrNull() as? ShreyError
                 ?: ShreyError.EngineInitializationFailed(initResult.exceptionOrNull()?.message)
+            Log.e(
+                TAG,
+                "stage=single_extract outcome=init_failed host=$host mapped=${err.javaClass.simpleName}"
+            )
             return Result.failure(err)
         }
 
         val processId = "extract_${UUID.randomUUID()}"
         activeExtractionIds.add(processId)
+        val startedAtMs = System.currentTimeMillis()
 
         return try {
             withTimeout(EXTRACTION_TIMEOUT_MS) {
@@ -48,6 +70,8 @@ class YtDlpMediaExtractor(
                         addOption("--no-exec")
                         addOption("--cache-dir", cacheDir.absolutePath)
                         addOption("--socket-timeout", "25")
+                        addOption("--extractor-retries", "1")
+                        addOption("--retries", "1")
                     }
 
                     val response = runInterruptible {
@@ -56,6 +80,7 @@ class YtDlpMediaExtractor(
 
                     val stdout = response.out.orEmpty()
                     val stderr = response.err.orEmpty()
+                    val durationMs = System.currentTimeMillis() - startedAtMs
 
                     val warnings = extractUserWarnings(stderr)
                     val mediaInfo = YtDlpJsonParser.parseMediaInfo(
@@ -63,6 +88,24 @@ class YtDlpMediaExtractor(
                         originalUrl = validated.normalizedUrl,
                         warnings = warnings
                     )
+
+                    HostRateLimitTracker.recordSuccess(host)
+                    Log.i(
+                        TAG,
+                        "stage=single_extract outcome=success host=$host id=$processId durationMs=$durationMs formats=${mediaInfo.formats.size} warnings=${warnings.size}"
+                    )
+                    if (stderr.contains("WARNING:", ignoreCase = true)) {
+                        val warningSnippet = Formatters.redactTechnicalDiagnostics(
+                            stderr.lineSequence()
+                                .map { it.trim() }
+                                .filter { it.startsWith("WARNING:", ignoreCase = true) }
+                                .take(2)
+                                .joinToString(" | ")
+                        )?.take(280)
+                        if (!warningSnippet.isNullOrBlank()) {
+                            Log.w(TAG, "stage=single_extract host=$host id=$processId warnings=$warningSnippet")
+                        }
+                    }
 
                     if (mediaInfo.isLive) {
                         return@withContext Result.failure(
@@ -85,10 +128,33 @@ class YtDlpMediaExtractor(
             }
         } catch (ce: CancellationException) {
             runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }
+            Log.i(
+                TAG,
+                "stage=single_extract outcome=cancelled host=$host id=$processId durationMs=${System.currentTimeMillis() - startedAtMs}"
+            )
             throw ce
         } catch (t: Throwable) {
             runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }
-            Result.failure(ErrorTranslator.translate(t))
+            val translated = ErrorTranslator.translate(t)
+            val finalError = if (translated is ShreyError.RateLimited) {
+                val appliedSeconds = HostRateLimitTracker.recordRateLimit(host, translated.retryAfterSeconds)
+                ShreyError.RateLimited(
+                    details = translated.technicalDetails,
+                    retryAfterSeconds = appliedSeconds
+                )
+            } else {
+                translated
+            }
+            val summary = ErrorTranslator.summarizeForLog(
+                rawMessage = t.message.orEmpty(),
+                throwable = t,
+                mapped = finalError
+            )
+            Log.e(
+                TAG,
+                "stage=single_extract outcome=error host=$host id=$processId durationMs=${System.currentTimeMillis() - startedAtMs} ${summary.toLogString()}"
+            )
+            Result.failure(finalError)
         } finally {
             activeExtractionIds.remove(processId)
         }
@@ -109,6 +175,7 @@ class YtDlpMediaExtractor(
     }
 
     companion object {
+        private const val TAG = "ShreyExtract"
         private const val EXTRACTION_TIMEOUT_MS = 60_000L
 
         internal fun extractUserWarnings(stderr: String): List<String> {

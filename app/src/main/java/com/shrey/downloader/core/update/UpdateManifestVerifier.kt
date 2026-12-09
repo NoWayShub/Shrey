@@ -32,7 +32,7 @@ object UpdateTrustConfig {
     const val BUNDLED_PYTHON_VERSION = "3.12.11"
     const val BUNDLED_QUICKJS_VERSION = "2025-04-26"
     const val BUNDLED_FFMPEG_VERSION = "7.1.1"
-    const val BUNDLED_EJS_VERSION = "0.8.0"
+    const val BUNDLED_EJS_VERSION = "0.9.0"
 
     /**
      * Leave empty until the maintainer provisions an offline ECDSA P-256 signing keypair and
@@ -41,11 +41,18 @@ object UpdateTrustConfig {
     const val MAINTAINER_MANIFEST_PUBLIC_KEY_SPKI_BASE64: String = ""
 
     /**
-     * Optional pinned production APK signing certificate SHA-256 hex digest (uppercase, no colons).
-     * When blank, ApkUpdateVerifier strictly pins against the currently installed Shrey app's own
-     * Android signing certificate so a mismatched signer can never overwrite an installation.
+     * Pinned permanent production APK signing certificate SHA-256 hex digest (uppercase, no colons)
+     * for Shrey v1.0.0+. Enforced strictly by [ApkUpdateVerifier].
      */
-    const val PINNED_RELEASE_SIGNING_CERT_SHA256: String = ""
+    const val PINNED_RELEASE_SIGNING_CERT_SHA256: String =
+        "8879A799D63A6B7A98296740FF2ABD9E482C7EE25EC1D721AF0E073352C9E57C"
+
+    /**
+     * Retired signing certificate SHA-256 used for pre-release beta builds (v0.0.1-beta–v0.0.5-beta).
+     * Never trusted for v1.0.0+ updates; kept solely to provide clear fresh-install migration guidance.
+     */
+    const val RETIRED_BETA_SIGNING_CERT_SHA256: String =
+        "8B48B0775B9DB0F0B1D9C6B650720416F5BF0258F4408A28740C501CDD15E790"
 
     val ALLOWED_ENGINE_HOSTS: Set<String> = setOf(
         "github.com",

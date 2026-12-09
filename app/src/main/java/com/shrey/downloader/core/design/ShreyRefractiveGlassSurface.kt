@@ -113,20 +113,22 @@ class ShreyGlassBackdropState(
      */
     var pauseCapture: Boolean = false
 
-    private var sliceInvalidator: (() -> Unit)? = null
+    private val sliceInvalidators = mutableListOf<() -> Unit>()
 
     internal fun registerSliceInvalidator(invalidator: () -> Unit) {
-        sliceInvalidator = invalidator
-    }
-
-    internal fun unregisterSliceInvalidator(invalidator: () -> Unit) {
-        if (sliceInvalidator === invalidator) {
-            sliceInvalidator = null
+        if (sliceInvalidators.none { it === invalidator }) {
+            sliceInvalidators.add(invalidator)
         }
     }
 
+    internal fun unregisterSliceInvalidator(invalidator: () -> Unit) {
+        sliceInvalidators.removeAll { it === invalidator }
+    }
+
     internal fun notifyBackdropUpdated() {
-        sliceInvalidator?.invoke()
+        for (i in 0 until sliceInvalidators.size) {
+            sliceInvalidators[i].invoke()
+        }
     }
 }
 
@@ -336,23 +338,25 @@ fun ShreyRefractiveGlassSurface(
     var surfaceSizePx by remember { mutableStateOf(IntSize.Zero) }
     val surfaceOriginHolder = remember { SurfaceOriginHolder() }
 
+    val pxDensity = density.density
     val cornerRadiusPx = remember(cornerRadius, density) { with(density) { cornerRadius.toPx() } }
-    // Balanced blur radius paired with the 0.5x downsampled strip + hardware bilinear upscale
-    // for equivalent lush frost at significantly lower GPU texture sampling bandwidth.
+    // Balanced blur radius paired with the 0.5x downsampled strip + hardware bilinear upscale:
+    // preserves visible underlying detail along the curved refractive bevel while keeping the
+    // calm central region softly frosted and effortless to read.
     val frostBlurPx = remember(isDark, density) {
-        with(density) { (if (isDark) 7.dp else 8.dp).toPx().coerceAtLeast(1f) }
+        with(density) { (if (isDark) 5.5.dp else 6.0.dp).toPx().coerceAtLeast(1f) }
     }
     val bevelWidthPx = remember(role, density) {
         with(density) {
             when (role) {
-                ShreyGlassSurfaceRole.CAPSULE -> 13.dp
+                ShreyGlassSurfaceRole.CAPSULE -> 14.dp
                 ShreyGlassSurfaceRole.FILTER_TRACK -> 11.dp
-                ShreyGlassSurfaceRole.DOCK -> 14.dp
+                ShreyGlassSurfaceRole.DOCK -> 15.dp
             }.toPx()
         }
     }
     val refractionStrengthPx = remember(isDark, density) {
-        with(density) { (if (isDark) 11.5.dp else 10.dp).toPx() }
+        with(density) { (if (isDark) 13.dp else 11.5.dp).toPx() }
     }
 
     // Tier selection
@@ -392,11 +396,12 @@ fun ShreyRefractiveGlassSurface(
         }
     }
 
-    // Cached RenderEffect for the dock backdrop slice (rebuilt ONLY on layout size or theme change)
+    // Cached RenderEffect for the dock backdrop slice (rebuilt ONLY on layout size, density, or theme change)
     val dockBackdropRenderEffect: RenderEffect? = remember(
         useLiveBackdropLayer,
         dockShader,
         surfaceSizePx,
+        pxDensity,
         cornerRadiusPx,
         bevelWidthPx,
         refractionStrengthPx,
@@ -410,6 +415,7 @@ fun ShreyRefractiveGlassSurface(
                 shader = dockShader,
                 widthPx = surfaceSizePx.width.toFloat(),
                 heightPx = surfaceSizePx.height.toFloat(),
+                density = pxDensity,
                 cornerRadiusPx = cornerRadiusPx,
                 bevelWidthPx = bevelWidthPx,
                 refractionPx = refractionStrengthPx,
@@ -462,7 +468,7 @@ fun ShreyRefractiveGlassSurface(
         if (useLiveBackdropLayer && backdropState != null && dockBackdropRenderEffect != null) {
             Box(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .matchParentSize()
                     .graphicsLayer {
                         clip = true
                         this.shape = shape
@@ -480,7 +486,7 @@ fun ShreyRefractiveGlassSurface(
         val agslHandledSurfaceBody = (dockShader != null && dockBackdropRenderEffect != null)
         Box(
             modifier = Modifier
-                .fillMaxSize()
+                .matchParentSize()
                 .drawOpticalGlassOverlay(
                     role = role,
                     isDark = isDark,
@@ -536,6 +542,7 @@ private fun Modifier.drawOpticalGlassOverlay(
             shader = opticalPillShader,
             widthPx = w,
             heightPx = h,
+            density = pxDensity,
             cornerRadiusPx = radius,
             bevelWidthPx = bevelWidthPx,
             isDark = isDark
@@ -758,6 +765,7 @@ private fun buildDockRefractiveRenderEffect(
     shader: RuntimeShader,
     widthPx: Float,
     heightPx: Float,
+    density: Float,
     cornerRadiusPx: Float,
     bevelWidthPx: Float,
     refractionPx: Float,
@@ -766,14 +774,16 @@ private fun buildDockRefractiveRenderEffect(
 ): RenderEffect? {
     return runCatching {
         val safeRadius = min(cornerRadiusPx, min(widthPx, heightPx) * 0.5f)
-        val safeBevel = bevelWidthPx.coerceIn(4f, min(widthPx, heightPx) * 0.42f)
+        val safeBevel = bevelWidthPx.coerceIn(4f, min(widthPx, heightPx) * 0.44f)
         val safeBlur = frostBlurPx.coerceAtLeast(1f)
+        val safeDensity = density.coerceAtLeast(1f)
 
         shader.setFloatUniform("uResolution", widthPx, heightPx)
+        shader.setFloatUniform("uDensity", safeDensity)
         shader.setFloatUniform("uRadius", safeRadius)
         shader.setFloatUniform("uBevelWidth", safeBevel)
         shader.setFloatUniform("uRefractionStrength", refractionPx)
-        shader.setFloatUniform("uDispersion", 0.085f)
+        shader.setFloatUniform("uDispersion", 0.095f)
         shader.setFloatUniform("uIsDark", if (isDark) 1f else 0f)
 
         val blurEffect = AndroidRenderEffect.createBlurEffect(
@@ -791,6 +801,7 @@ private fun buildOpticalPillShaderBrush(
     shader: RuntimeShader,
     widthPx: Float,
     heightPx: Float,
+    density: Float,
     cornerRadiusPx: Float,
     bevelWidthPx: Float,
     isDark: Boolean
@@ -798,7 +809,9 @@ private fun buildOpticalPillShaderBrush(
     return runCatching {
         val safeRadius = min(cornerRadiusPx, min(widthPx, heightPx) * 0.5f)
         val safeBevel = bevelWidthPx.coerceIn(4f, min(widthPx, heightPx) * 0.46f)
+        val safeDensity = density.coerceAtLeast(1f)
         shader.setFloatUniform("uResolution", widthPx, heightPx)
+        shader.setFloatUniform("uDensity", safeDensity)
         shader.setFloatUniform("uRadius", safeRadius)
         shader.setFloatUniform("uBevelWidth", safeBevel)
         shader.setFloatUniform("uIsDark", if (isDark) 1f else 0f)
@@ -811,15 +824,16 @@ private fun buildOpticalPillShaderBrush(
  *
  * Implements the React Bits GlassSurface optical structure natively on the GPU:
  * 1. Exact rounded-pill signed distance field (`sdRoundedBox`) and perimeter normal (`sdNormal`).
- * 2. Smooth curvature falloff from curved refractive bevel to a calm, undistorted central region.
+ * 2. Smooth curvature falloff from a clear refractive bevel to a softly frosted calm center.
  * 3. Inward pixel refraction along the bevel normal (`backdrop.eval`) with clamped safe bounds.
- * 4. Extremely restrained bevel-only RGB chromatic dispersion (never rainbow halos).
- * 5. Theme-adapted monochrome frost tint, 135° Fresnel sheen, top specular catchlight,
- *    soft internal bottom bounce reflection, and subtle inner bevel thickness.
+ * 4. Extremely restrained bevel-only RGB chromatic dispersion (borosilicate crystal, never rainbow).
+ * 5. Density-normalized optical rim highlights, internal caustic glow, 135° Fresnel sheen,
+ *    soft internal bottom bounce reflection, and crisp monochrome Light/Dark balance.
  */
 private const val DOCK_REFRACTIVE_GLASS_AGSL = """
 uniform shader backdrop;
 uniform float2 uResolution;
+uniform float uDensity;
 uniform float uRadius;
 uniform float uBevelWidth;
 uniform float uRefractionStrength;
@@ -850,20 +864,22 @@ half4 main(float2 fragCoord) {
     float2 p = fragCoord - halfSize;
     float dist = sdRoundedBox(p, halfSize, uRadius);
     float edgeDepth = max(-dist, 0.0);
+    float edgeDp = edgeDepth / max(uDensity, 1.0);
 
     // Smooth transition from curved refractive rim (t=0) to calm center (t=1)
     float t = clamp(edgeDepth / max(uBevelWidth, 1.0), 0.0, 1.0);
     float calm = smoothstep(0.0, 1.0, t);
-    float lensSlope = pow(1.0 - calm, 1.75);
+    float invCalm = clamp(1.0 - calm, 0.0, 1.0);
+    float lensSlope = invCalm * sqrt(invCalm);
 
     float2 n = sdNormal(p, halfSize, uRadius);
 
-    // Pull backdrop pixels gently inward along the bevel normal (negative distortionScale feel)
+    // Pull backdrop pixels inward along the bevel normal (negative distortionScale optical pull)
     float2 baseDisp = -n * (lensSlope * uRefractionStrength);
     float2 safeMin = float2(1.0, 1.0);
     float2 safeMax = max(uResolution - float2(1.0, 1.0), safeMin);
 
-    // Extremely restrained RGB chromatic dispersion strictly on curved edges
+    // Extremely restrained RGB chromatic dispersion strictly on curved bevel edges
     float2 coordR = clamp(fragCoord + baseDisp * (1.0 + uDispersion), safeMin, safeMax);
     float2 coordG = clamp(fragCoord + baseDisp, safeMin, safeMax);
     float2 coordB = clamp(fragCoord + baseDisp * (1.0 - uDispersion), safeMin, safeMax);
@@ -875,48 +891,54 @@ half4 main(float2 fragCoord) {
 
     // Subtle monochrome-respecting contrast & saturation balance
     float luma = dot(refracted, float3(0.2126, 0.7152, 0.0722));
-    refracted = mix(float3(luma), refracted, 1.06);
+    refracted = mix(float3(luma), refracted, 1.08);
 
-    // Controlled frosted glass tint to guarantee effortless icon/label legibility
-    float3 darkTint = float3(0.075, 0.082, 0.098);
-    float3 lightTint = float3(0.978, 0.978, 0.970);
-    float tintAlpha = mix(0.60, 0.48, uIsDark);
+    // Spatially modulated frost veil: clearer along the curved refractive bevel so real
+    // underlying details visibly bend, softly frosted in the calm center for effortless legibility.
+    float3 darkTint = float3(0.068, 0.075, 0.090);
+    float3 lightTint = float3(0.976, 0.976, 0.968);
+    float edgeTintAlpha = mix(0.30, 0.22, uIsDark);
+    float centerTintAlpha = mix(0.52, 0.44, uIsDark);
+    float tintAlpha = mix(edgeTintAlpha, centerTintAlpha, calm);
     float3 tintColor = mix(lightTint, darkTint, uIsDark);
     float3 glassRgb = mix(refracted, tintColor, tintAlpha);
 
     // Optical lighting: top-left key light + bottom-right internal bounce
-    float2 lightDir = normalize(float2(-0.38, -0.92));
+    float2 lightDir = normalize(float2(-0.36, -0.93));
     float specTop = max(dot(n, lightDir), 0.0);
     float specBottom = max(dot(n, -lightDir), 0.0);
 
-    // Crisp rim highlight & soft inner bevel thickness glow
-    float rimLine = exp(-edgeDepth * 0.48);
-    float innerBevel = exp(-edgeDepth * 0.14) * (1.0 - calm);
+    // Density-normalized optical rim, curved inner bevel thickness, and focused internal caustic
+    float rimLine = exp(-edgeDp * 1.45);
+    float innerBevel = exp(-edgeDp * 0.36) * invCalm;
+    float causticDist = (edgeDp - 2.3) / 2.1;
+    float causticBand = exp(-(causticDist * causticDist)) * invCalm;
 
-    // 135-degree diagonal glass sheen (React Bits .glass-surface__sheen)
+    // 135-degree diagonal Fresnel glass sheen (React Bits .glass-surface__sheen)
     float2 uv = fragCoord / max(uResolution, float2(1.0));
-    float diag = uv.x * 0.55 + uv.y * 0.85;
-    float sheenTop = (1.0 - smoothstep(0.0, 0.44, diag));
-    float sheenBottom = smoothstep(0.68, 1.0, diag);
+    float diag = uv.x * 0.54 + uv.y * 0.86;
+    float sheenTop = 1.0 - smoothstep(0.0, 0.43, diag);
+    float sheenBottom = smoothstep(0.66, 1.0, diag);
 
-    float sheenStrength = mix(0.24, 0.085, uIsDark);
-    float bounceStrength = mix(0.10, 0.035, uIsDark);
+    float sheenStrength = mix(0.22, 0.09, uIsDark);
+    float bounceStrength = mix(0.11, 0.04, uIsDark);
     glassRgb += float3(1.0) * (sheenTop * sheenStrength + sheenBottom * bounceStrength);
 
-    // Subtle internal shadow along bottom bevel for glass depth
-    float innerShadow = innerBevel * specBottom * mix(0.07, 0.16, uIsDark);
+    // Subtle internal shadow along bottom bevel for dimensional glass thickness
+    float innerShadow = innerBevel * specBottom * mix(0.085, 0.17, uIsDark);
     glassRgb -= float3(innerShadow);
 
-    // Directional Fresnel edge catchlight + micro-spectral crystal glint
-    float rimBoost = rimLine * (0.28 + 0.72 * specTop) * mix(0.46, 0.30, uIsDark)
-                   + rimLine * specBottom * mix(0.20, 0.11, uIsDark);
-    float bevelGlow = innerBevel * (0.35 + 0.65 * specTop) * mix(0.18, 0.08, uIsDark);
-    float3 microPrism = float3(0.018, 0.004, -0.016) * rimLine * (specTop - specBottom * 0.6);
+    // Directional Fresnel edge catchlight + internal caustic + micro-spectral crystal glint
+    float rimBoost = rimLine * (0.26 + 0.74 * specTop) * mix(0.48, 0.34, uIsDark)
+                   + rimLine * specBottom * mix(0.22, 0.13, uIsDark);
+    float bevelGlow = innerBevel * (0.32 + 0.68 * specTop) * mix(0.15, 0.085, uIsDark)
+                    + causticBand * (0.45 + 0.55 * specTop) * mix(0.10, 0.065, uIsDark);
+    float3 microPrism = float3(0.020, 0.004, -0.018) * rimLine * (specTop - specBottom * 0.55);
 
     glassRgb += float3(rimBoost + bevelGlow) + microPrism;
 
-    // Hairline contrast edge on Light mode so crystal pill reads cleanly over white cards
-    float lightOuterEdge = (1.0 - uIsDark) * exp(-edgeDepth * 0.95) * (0.10 + 0.06 * specBottom);
+    // Delicate dark hairline outer contour in Light mode (mirrors React Bits inset box-shadow)
+    float lightOuterEdge = (1.0 - uIsDark) * exp(-edgeDp * 2.1) * (0.12 + 0.07 * specBottom);
     glassRgb -= float3(lightOuterEdge);
 
     glassRgb = clamp(glassRgb, 0.0, 1.0);
@@ -927,11 +949,13 @@ half4 main(float2 fragCoord) {
 /**
  * Single-pass AGSL optical glass shader for the sliding active-selection capsule (API 33+).
  *
- * Renders a thicker, crisper refractive crystal lens over the frosted dock with zero offscreen
- * RenderEffect pass — keeping horizontal finger dragging fluid on midrange hardware.
+ * Renders a thicker, crisper refractive crystal lens over the frosted dock with stronger edge
+ * highlights, density-normalized specular bevel curvature, and zero offscreen RenderEffect pass —
+ * keeping horizontal finger dragging fluid on midrange hardware.
  */
 private const val CAPSULE_OPTICAL_GLASS_AGSL = """
 uniform float2 uResolution;
+uniform float uDensity;
 uniform float uRadius;
 uniform float uBevelWidth;
 uniform float uIsDark;
@@ -960,41 +984,47 @@ half4 main(float2 fragCoord) {
     float2 p = fragCoord - halfSize;
     float dist = sdRoundedBox(p, halfSize, uRadius);
     float edgeDepth = max(-dist, 0.0);
+    float edgeDp = edgeDepth / max(uDensity, 1.0);
 
     float t = clamp(edgeDepth / max(uBevelWidth, 1.0), 0.0, 1.0);
     float calm = smoothstep(0.0, 1.0, t);
-    float bevelCurve = pow(1.0 - calm, 1.55);
+    float invCalm = clamp(1.0 - calm, 0.0, 1.0);
+    float bevelCurve = invCalm * sqrt(invCalm);
 
     float2 n = sdNormal(p, halfSize, uRadius);
     float2 lightDir = normalize(float2(-0.34, -0.94));
     float specTop = max(dot(n, lightDir), 0.0);
     float specBottom = max(dot(n, -lightDir), 0.0);
 
-    float rimSharp = exp(-edgeDepth * 0.52);
-    float rimSoft = exp(-edgeDepth * 0.16) * (1.0 - calm);
+    float rimSharp = exp(-edgeDp * 1.35);
+    float rimSoft = exp(-edgeDp * 0.42) * invCalm;
+    float causticDist = (edgeDp - 2.0) / 1.8;
+    float innerCaustic = exp(-(causticDist * causticDist)) * invCalm;
 
     float2 uv = fragCoord / max(uResolution, float2(1.0));
-    float diag = uv.x * 0.52 + uv.y * 0.88;
-    float sheenTop = 1.0 - smoothstep(0.0, 0.46, diag);
-    float sheenBottom = smoothstep(0.66, 1.0, diag);
+    float diag = uv.x * 0.50 + uv.y * 0.90;
+    float sheenTop = 1.0 - smoothstep(0.0, 0.45, diag);
+    float sheenBottom = smoothstep(0.65, 1.0, diag);
 
-    // Stronger crystal edge profile than the outer dock while keeping a calm translucent core
-    float3 darkBase = float3(0.95, 0.96, 0.99);
-    float darkAlpha = 0.13 + bevelCurve * 0.10 + sheenTop * 0.07 + sheenBottom * 0.035;
-    float darkRim = rimSharp * (0.24 + 0.52 * specTop + 0.18 * specBottom)
-                  + rimSoft * (0.09 + 0.12 * specTop);
-    float3 darkPrism = float3(0.032, 0.008, -0.028) * rimSharp * (specTop - specBottom * 0.5);
+    // Dark mode: crystal lens with noticeably crisper bevel & rim than the outer dock
+    float3 darkBase = float3(0.96, 0.97, 1.00);
+    float darkAlpha = 0.14 + bevelCurve * 0.11 + sheenTop * 0.075 + sheenBottom * 0.04;
+    float darkRim = rimSharp * (0.28 + 0.56 * specTop + 0.22 * specBottom)
+                  + rimSoft * (0.10 + 0.14 * specTop)
+                  + innerCaustic * (0.06 + 0.08 * specTop);
+    float3 darkPrism = float3(0.036, 0.008, -0.032) * rimSharp * (specTop - specBottom * 0.5);
     float3 darkRgb = clamp(darkBase + darkPrism, 0.0, 1.0);
-    float darkFinalA = clamp(darkAlpha + darkRim * 0.58, 0.0, 0.78);
+    float darkFinalA = clamp(darkAlpha + darkRim * 0.62, 0.0, 0.82);
 
-    // Light mode: luminous sculpted crystal pill with crisp top highlight & soft graphite definition
-    float3 lightBase = float3(0.995, 0.995, 0.992);
-    float lightAlpha = 0.54 + bevelCurve * 0.14 + sheenTop * 0.12;
-    float lightOuterGroove = exp(-edgeDepth * 0.82) * (0.14 + 0.10 * specBottom);
-    float lightTopArc = rimSharp * specTop * 0.42 + rimSoft * specTop * 0.14;
-    float3 lightPrism = float3(-0.018, 0.004, 0.022) * rimSharp * (specTop - specBottom * 0.5);
-    float3 lightRgb = clamp(lightBase - float3(lightOuterGroove) + float3(lightTopArc * 0.35) + lightPrism, 0.0, 1.0);
-    float lightFinalA = clamp(lightAlpha + lightTopArc * 0.40 + lightOuterGroove * 0.45, 0.0, 0.92);
+    // Light mode: sculpted crystal lens with bright top highlight, subtle internal reflection,
+    // and clean monochrome edge definition over the translucent light dock.
+    float3 lightBase = float3(0.996, 0.996, 0.994);
+    float lightAlpha = 0.58 + bevelCurve * 0.15 + sheenTop * 0.12 + sheenBottom * 0.05;
+    float lightOuterGroove = exp(-edgeDp * 1.95) * (0.17 + 0.12 * specBottom);
+    float lightTopArc = rimSharp * specTop * 0.48 + rimSoft * specTop * 0.16 + innerCaustic * specTop * 0.10;
+    float3 lightPrism = float3(-0.020, 0.004, 0.024) * rimSharp * (specTop - specBottom * 0.5);
+    float3 lightRgb = clamp(lightBase - float3(lightOuterGroove) + float3(lightTopArc * 0.36) + lightPrism, 0.0, 1.0);
+    float lightFinalA = clamp(lightAlpha + lightTopArc * 0.42 + lightOuterGroove * 0.52, 0.0, 0.94);
 
     float3 finalRgb = mix(lightRgb, darkRgb, uIsDark);
     float finalAlpha = mix(lightFinalA, darkFinalA, uIsDark);
@@ -1014,6 +1044,7 @@ half4 main(float2 fragCoord) {
  */
 private const val FILTER_TRACK_OPTICAL_GLASS_AGSL = """
 uniform float2 uResolution;
+uniform float uDensity;
 uniform float uRadius;
 uniform float uBevelWidth;
 uniform float uIsDark;
@@ -1042,18 +1073,20 @@ half4 main(float2 fragCoord) {
     float2 p = fragCoord - halfSize;
     float dist = sdRoundedBox(p, halfSize, uRadius);
     float edgeDepth = max(-dist, 0.0);
+    float edgeDp = edgeDepth / max(uDensity, 1.0);
 
     float t = clamp(edgeDepth / max(uBevelWidth, 1.0), 0.0, 1.0);
     float calm = smoothstep(0.0, 1.0, t);
-    float bevelCurve = pow(1.0 - calm, 1.65);
+    float invCalm = clamp(1.0 - calm, 0.0, 1.0);
+    float bevelCurve = invCalm * sqrt(invCalm);
 
     float2 n = sdNormal(p, halfSize, uRadius);
     float2 lightDir = normalize(float2(-0.38, -0.92));
     float specTop = max(dot(n, lightDir), 0.0);
     float specBottom = max(dot(n, -lightDir), 0.0);
 
-    float rimSharp = exp(-edgeDepth * 0.56);
-    float rimSoft = exp(-edgeDepth * 0.16) * (1.0 - calm);
+    float rimSharp = exp(-edgeDp * 1.50);
+    float rimSoft = exp(-edgeDp * 0.42) * invCalm;
 
     float2 uv = fragCoord / max(uResolution, float2(1.0));
     float diag = uv.x * 0.55 + uv.y * 0.85;
@@ -1070,7 +1103,7 @@ half4 main(float2 fragCoord) {
 
     // Light mode: airy translucent porcelain-glass track with crisp hairline contrast
     float3 lightBase = float3(0.955, 0.955, 0.946);
-    float lightOuterEdge = exp(-edgeDepth * 0.88) * (0.14 + 0.08 * specBottom);
+    float lightOuterEdge = exp(-edgeDp * 2.05) * (0.14 + 0.08 * specBottom);
     float lightTopArc = rimSharp * specTop * 0.40 + rimSoft * specTop * 0.14;
     float3 lightPrism = float3(-0.012, 0.003, 0.014) * rimSharp * (specTop - specBottom * 0.5);
     float3 lightRgb = clamp(lightBase + float3(sheenTop * 0.14 + lightTopArc * 0.35 - lightOuterEdge) + lightPrism, 0.0, 1.0);

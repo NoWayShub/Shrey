@@ -25,6 +25,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
+import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
+import androidx.compose.material.icons.automirrored.outlined.PlaylistPlay
 import androidx.compose.material.icons.outlined.AudioFile
 import androidx.compose.material.icons.outlined.BrokenImage
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -32,6 +34,7 @@ import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Movie
+import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material.icons.outlined.Visibility
@@ -78,12 +81,14 @@ import com.shrey.downloader.core.utilities.Formatters
 import com.shrey.downloader.domain.model.DownloadItem
 import com.shrey.downloader.domain.model.DownloadMode
 import com.shrey.downloader.domain.model.LibraryFilter
+import com.shrey.downloader.feature.player.AudioPlayerViewModel
 import com.shrey.downloader.navigation.LocalShreyBottomBarPadding
 import com.shrey.downloader.navigation.rememberShreyBottomScrollClearance
 
 @Composable
 fun LibraryScreen(
     viewModel: LibraryViewModel,
+    audioPlayerViewModel: AudioPlayerViewModel? = null,
     onGoHome: () -> Unit = {},
     contentBottomPadding: PaddingValues? = null,
     modifier: Modifier = Modifier
@@ -133,20 +138,53 @@ fun LibraryScreen(
         viewModel.consumeFeedbackMessage()
     }
 
+    val openExternally: (DownloadItem) -> Unit = { item ->
+        val uri = item.destinationUri
+        if (uri.isNullOrBlank()) {
+            Toast.makeText(context, "File is no longer accessible", Toast.LENGTH_SHORT).show()
+        } else {
+            runCatching {
+                context.startActivity(viewModel.storagePublisher.buildOpenIntent(uri, item.mimeType))
+            }.onFailure {
+                Toast.makeText(context, "No app installed to open this file", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
     LibraryScreenContent(
         state = state,
         onFilterSelected = viewModel::onFilterSelected,
         onOpen = { item ->
-            val uri = item.destinationUri
-            if (uri.isNullOrBlank()) {
-                Toast.makeText(context, "File is no longer accessible", Toast.LENGTH_SHORT).show()
+            if (item.isAudioMedia && audioPlayerViewModel != null) {
+                val accessibleAudioQueue = state.entries
+                    .filter { it.isAccessible && it.item.isAudioMedia }
+                    .map { it.item }
+                if (!audioPlayerViewModel.playAudioDownload(item, accessibleAudioQueue)) {
+                    openExternally(item)
+                }
             } else {
-                runCatching {
-                    context.startActivity(viewModel.storagePublisher.buildOpenIntent(uri, item.mimeType))
-                }.onFailure {
-                    Toast.makeText(context, "No app installed to open this file", Toast.LENGTH_SHORT).show()
+                // Video and image items strictly preserve Android system/external player behavior
+                openExternally(item)
+            }
+        },
+        onOpenExternally = openExternally,
+        onPlayNext = if (audioPlayerViewModel != null) {
+            { item ->
+                if (audioPlayerViewModel.playNextDownload(item)) {
+                    Toast.makeText(context, "Playing next: ${item.title}", Toast.LENGTH_SHORT).show()
                 }
             }
+        } else {
+            null
+        },
+        onAddToQueue = if (audioPlayerViewModel != null) {
+            { item ->
+                if (audioPlayerViewModel.addToQueueDownload(item)) {
+                    Toast.makeText(context, "Added to queue: ${item.title}", Toast.LENGTH_SHORT).show()
+                }
+            }
+        } else {
+            null
         },
         onShare = { item ->
             val uri = item.destinationUri
@@ -160,8 +198,14 @@ fun LibraryScreen(
                 }
             }
         },
-        onRemoveRecord = viewModel::removeFromHistory,
-        onDeleteFile = viewModel::deleteFileAndRecord,
+        onRemoveRecord = { id ->
+            audioPlayerViewModel?.onDownloadDeleted(id)
+            viewModel.removeFromHistory(id)
+        },
+        onDeleteFile = { id ->
+            audioPlayerViewModel?.onDownloadDeleted(id)
+            viewModel.deleteFileAndRecord(id)
+        },
         onGoHome = onGoHome,
         contentBottomPadding = effectiveBottomPadding,
         onHideItem = viewModel::hideFromLibrary,
@@ -186,7 +230,10 @@ fun LibraryScreenContent(
     onHideItem: (String) -> Unit = {},
     onUnhideItem: (String) -> Unit = {},
     onUnhideAll: () -> Unit = {},
-    onToggleShowHidden: () -> Unit = {}
+    onToggleShowHidden: () -> Unit = {},
+    onOpenExternally: ((DownloadItem) -> Unit)? = null,
+    onPlayNext: ((DownloadItem) -> Unit)? = null,
+    onAddToQueue: ((DownloadItem) -> Unit)? = null
 ) {
     val palette = ShreyThemeTokens.palette
     val listState = rememberLazyListState()
@@ -322,6 +369,9 @@ fun LibraryScreenContent(
                         entry = entry,
                         isHiddenSection = false,
                         onOpen = { onOpen(entry.item) },
+                        onOpenExternally = onOpenExternally?.let { cb -> { cb(entry.item) } },
+                        onPlayNext = if (entry.item.isAudioMedia) onPlayNext?.let { cb -> { cb(entry.item) } } else null,
+                        onAddToQueue = if (entry.item.isAudioMedia) onAddToQueue?.let { cb -> { cb(entry.item) } } else null,
                         onShare = { onShare(entry.item) },
                         onHide = { onHideItem(entry.item.id) },
                         onUnhide = { onUnhideItem(entry.item.id) },
@@ -423,7 +473,10 @@ private fun LibraryItemCard(
     onHide: () -> Unit,
     onUnhide: () -> Unit,
     onRemoveRecord: () -> Unit,
-    onRequestDelete: () -> Unit
+    onRequestDelete: () -> Unit,
+    onOpenExternally: (() -> Unit)? = null,
+    onPlayNext: (() -> Unit)? = null,
+    onAddToQueue: (() -> Unit)? = null
 ) {
     val palette = ShreyThemeTokens.palette
     val item = entry.item
@@ -519,6 +572,7 @@ private fun LibraryItemCard(
                 val meta = buildList {
                     add(item.mode.label)
                     item.totalBytes?.let { add(Formatters.formatBytes(it)) }
+                    if (item.isAudioMedia && item.hasOfflineLyrics) add("Lyrics")
                 }.joinToString(" · ")
                 Text(
                     text = meta,
@@ -595,10 +649,19 @@ private fun LibraryItemCard(
                         containerColor = palette.surfaceElevated
                     ) {
                         DropdownMenuItem(
-                            text = { Text("Open", color = palette.textPrimary) },
+                            text = {
+                                Text(
+                                    text = if (item.isAudioMedia) "Play" else "Open",
+                                    color = palette.textPrimary
+                                )
+                            },
                             leadingIcon = {
                                 Icon(
-                                    imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                                    imageVector = if (item.isAudioMedia) {
+                                        Icons.Outlined.PlayArrow
+                                    } else {
+                                        Icons.AutoMirrored.Outlined.OpenInNew
+                                    },
                                     contentDescription = null,
                                     tint = palette.textPrimary,
                                     modifier = Modifier.size(18.dp)
@@ -610,6 +673,60 @@ private fun LibraryItemCard(
                             },
                             modifier = Modifier.testTag("library_open_${item.id}")
                         )
+                        if (onPlayNext != null) {
+                            DropdownMenuItem(
+                                text = { Text("Play Next", color = palette.textPrimary) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Outlined.PlaylistPlay,
+                                        contentDescription = null,
+                                        tint = palette.textPrimary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onPlayNext()
+                                },
+                                modifier = Modifier.testTag("library_play_next_${item.id}")
+                            )
+                        }
+                        if (onAddToQueue != null) {
+                            DropdownMenuItem(
+                                text = { Text("Add to Queue", color = palette.textPrimary) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Outlined.PlaylistAdd,
+                                        contentDescription = null,
+                                        tint = palette.textPrimary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onAddToQueue()
+                                },
+                                modifier = Modifier.testTag("library_add_queue_${item.id}")
+                            )
+                        }
+                        if (item.isAudioMedia && onOpenExternally != null) {
+                            DropdownMenuItem(
+                                text = { Text("Open Externally", color = palette.textPrimary) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                                        contentDescription = null,
+                                        tint = palette.textSecondary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onOpenExternally()
+                                },
+                                modifier = Modifier.testTag("library_open_external_${item.id}")
+                            )
+                        }
                         DropdownMenuItem(
                             text = { Text("Share", color = palette.textPrimary) },
                             leadingIcon = {

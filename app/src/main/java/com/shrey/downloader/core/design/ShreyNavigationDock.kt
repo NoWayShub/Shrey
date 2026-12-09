@@ -419,6 +419,12 @@ fun ShreyNavigationDock(
                             role = ShreyGlassSurfaceRole.CAPSULE,
                             shape = DockCapsuleShape,
                             cornerRadius = 24.dp,
+                            elevation = if (palette.isDark) 2.dp else 4.dp,
+                            shadowColor = if (palette.isDark) {
+                                Color.Black.copy(alpha = 0.40f)
+                            } else {
+                                Color.Black.copy(alpha = 0.16f)
+                            },
                             modifier = capsuleMotionModifier
                                 .testTag("shrey_dock_active_capsule")
                         )

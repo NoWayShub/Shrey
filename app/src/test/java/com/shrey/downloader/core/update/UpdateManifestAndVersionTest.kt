@@ -4,6 +4,8 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.security.KeyPair
@@ -178,7 +180,10 @@ class UpdateManifestAndVersionTest {
 
     @Test
     fun `apk update verifier enforces package id, newer versionCode, minSdk, abi, and signing certificate`() {
-        val verifier = ApkUpdateVerifier(expectedPackageName = "com.shrey.downloader")
+        val verifier = ApkUpdateVerifier(
+            expectedPackageName = "com.shrey.downloader",
+            pinnedSigningCertSha256 = ""
+        )
         val trustedCert = "AB".repeat(32)
         val validMetadata = ParsedApkMetadata(
             packageName = "com.shrey.downloader",
@@ -264,5 +269,77 @@ class UpdateManifestAndVersionTest {
             apkSha256 = "f".repeat(64)
         )
         assertTrue(noTrustedSigner is ApkVerificationResult.Rejected)
+    }
+
+    @Test
+    fun `pinned v1_0_0 production signing certificate enforces new identity and requires fresh install for old beta`() {
+        val expectedNewCert = "8879A799D63A6B7A98296740FF2ABD9E482C7EE25EC1D721AF0E073352C9E57C"
+        val retiredBetaCert = "8B48B0775B9DB0F0B1D9C6B650720416F5BF0258F4408A28740C501CDD15E790"
+
+        assertEquals(expectedNewCert, UpdateTrustConfig.PINNED_RELEASE_SIGNING_CERT_SHA256)
+        assertEquals(retiredBetaCert, UpdateTrustConfig.RETIRED_BETA_SIGNING_CERT_SHA256)
+
+        val defaultVerifier = ApkUpdateVerifier()
+        val v101Metadata = ParsedApkMetadata(
+            packageName = "com.shrey.downloader",
+            versionName = "1.0.1",
+            versionCode = 7L,
+            minSdkVersion = 29,
+            bundledAbis = setOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64"),
+            signingCertSha256Digests = setOf(expectedNewCert)
+        )
+
+        // Matching installed v1.0.0 cert + matching candidate cert -> Verified
+        assertNull(defaultVerifier.checkInstalledSigningCompatibility(setOf(expectedNewCert)))
+        val matchingUpgrade = defaultVerifier.verifyMetadata(
+            metadata = v101Metadata,
+            installedVersionCode = 6L,
+            deviceSdkInt = 36,
+            deviceSupportedAbis = setOf("arm64-v8a"),
+            trustedSigningCertSha256Digests = setOf(expectedNewCert),
+            apkSha256 = "f".repeat(64)
+        )
+        assertTrue(matchingUpgrade is ApkVerificationResult.Verified)
+
+        // Candidate signed by retired beta cert must always be rejected
+        val retiredCandidate = defaultVerifier.verifyMetadata(
+            metadata = v101Metadata.copy(signingCertSha256Digests = setOf(retiredBetaCert)),
+            installedVersionCode = 6L,
+            deviceSdkInt = 36,
+            deviceSupportedAbis = setOf("arm64-v8a"),
+            trustedSigningCertSha256Digests = setOf(expectedNewCert),
+            apkSha256 = "f".repeat(64)
+        )
+        assertTrue(retiredCandidate is ApkVerificationResult.Rejected)
+        assertTrue((retiredCandidate as ApkVerificationResult.Rejected).reason.contains("retired", ignoreCase = true))
+
+        // Arbitrary untrusted cert must always be rejected
+        val spoofedCandidate = defaultVerifier.verifyMetadata(
+            metadata = v101Metadata.copy(signingCertSha256Digests = setOf("CD".repeat(32))),
+            installedVersionCode = 6L,
+            deviceSdkInt = 36,
+            deviceSupportedAbis = setOf("arm64-v8a"),
+            trustedSigningCertSha256Digests = setOf(expectedNewCert),
+            apkSha256 = "f".repeat(64)
+        )
+        assertTrue(spoofedCandidate is ApkVerificationResult.Rejected)
+
+        // Old beta installed cert attempting in-place update -> rejected cleanly with fresh install guidance
+        val migrationReason = defaultVerifier.checkInstalledSigningCompatibility(setOf(retiredBetaCert))
+        assertNotNull(migrationReason)
+        assertTrue(migrationReason!!.contains("fresh installation", ignoreCase = true))
+
+        val oldBetaInPlaceAttempt = defaultVerifier.verifyMetadata(
+            metadata = v101Metadata.copy(versionName = "1.0.0", versionCode = 6L),
+            installedVersionCode = 5L,
+            deviceSdkInt = 36,
+            deviceSupportedAbis = setOf("arm64-v8a"),
+            trustedSigningCertSha256Digests = setOf(retiredBetaCert),
+            apkSha256 = "f".repeat(64)
+        )
+        assertTrue(oldBetaInPlaceAttempt is ApkVerificationResult.Rejected)
+        val rejectedReason = (oldBetaInPlaceAttempt as ApkVerificationResult.Rejected).reason
+        assertTrue(rejectedReason.contains("signing identity", ignoreCase = true))
+        assertTrue(rejectedReason.contains("fresh installation", ignoreCase = true))
     }
 }

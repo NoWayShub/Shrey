@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+
+    <!-- Top diamond crown facet -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M12,2.0 L14.8,6.0 L12,8.1 L9.2,6.0 Z" />
+
+    <!-- Left upper wing facet -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M3.2,4.4 L10.7,10.7 L9.3,13.0 L3.2,9.1 Z" />
+
+    <!-- Right upper wing facet -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M20.8,4.4 L20.8,9.1 L14.7,13.0 L13.3,10.7 Z" />
+
+    <!-- Lower converging shield crest -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M4.2,11.0 L12,15.8 L19.8,11.0 L18.3,15.6 L12,22.0 L5.7,15.6 Z" />
+</vector>

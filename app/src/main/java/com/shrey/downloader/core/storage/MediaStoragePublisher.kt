@@ -13,6 +13,7 @@ import android.os.Environment
 import android.os.StatFs
 import android.provider.DocumentsContract
 import android.provider.MediaStore
+import android.util.Log
 import androidx.documentfile.provider.DocumentFile
 import com.shrey.downloader.core.utilities.Formatters
 import com.shrey.downloader.core.validation.FilenameSanitizer
@@ -69,6 +70,12 @@ data class PendingSystemDeleteRequest(
 
 class MediaStoragePublisher(private val context: Context) {
 
+    companion object {
+        private const val TAG = "MediaStoragePublisher"
+        private const val OFFLINE_LYRICS_DIR_NAME = "shrey_lyrics"
+        private val MEDIASTORE_AUDIO_UNFRIENDLY_EXTENSIONS = setOf("webm", "mkv", "mka", "weba")
+    }
+
     fun availableStorageBytes(): Long {
         return try {
             val stat = StatFs(context.cacheDir.absolutePath)
@@ -106,8 +113,24 @@ class MediaStoragePublisher(private val context: Context) {
             throw ShreyError.InsufficientStorage("Not enough free storage for ${Formatters.formatBytes(fileSize)}")
         }
 
-        val safeFilename = FilenameSanitizer.buildFilename(desiredTitle, extension)
-        val mimeType = Formatters.mimeTypeForExtension(extension)
+        val normalizedExt = FilenameSanitizer.sanitizeExtension(
+            rawExtension = extension,
+            defaultExtension = when (mode) {
+                DownloadMode.AUDIO_ONLY -> "m4a"
+                DownloadMode.THUMBNAIL_ONLY -> "jpg"
+                else -> "mp4"
+            }
+        )
+        // Audio-only MP4 uses the identical ISO BMFF container as M4A; saving as .m4a ensures
+        // Android's MediaStore.Audio.Media accepts it in Music/Shrey without video/mp4 conflicts.
+        val effectiveExtension = if (mode == DownloadMode.AUDIO_ONLY && normalizedExt == "mp4") {
+            "m4a"
+        } else {
+            normalizedExt
+        }
+
+        val safeFilename = FilenameSanitizer.buildFilename(desiredTitle, effectiveExtension)
+        val mimeType = Formatters.mimeTypeForExtension(effectiveExtension, mode)
 
         val safeSegments = FilenameSanitizer.sanitizeSubfolderSegments(relativeSubfolder)
 
@@ -116,7 +139,9 @@ class MediaStoragePublisher(private val context: Context) {
                 sourceFile = sourceFile,
                 treeUriString = customTreeUriString,
                 safeFilename = safeFilename,
+                extension = effectiveExtension,
                 mimeType = mimeType,
+                mode = mode,
                 sizeBytes = fileSize,
                 subfolderSegments = safeSegments
             )
@@ -125,6 +150,7 @@ class MediaStoragePublisher(private val context: Context) {
         return publishToMediaStore(
             sourceFile = sourceFile,
             safeFilename = safeFilename,
+            extension = effectiveExtension,
             mimeType = mimeType,
             mode = mode,
             sizeBytes = fileSize,
@@ -163,7 +189,9 @@ class MediaStoragePublisher(private val context: Context) {
                 sourceFile = sourceFile,
                 treeUriString = customTreeUriString,
                 safeFilename = safeFilename,
+                extension = extension,
                 mimeType = mimeType,
+                mode = null,
                 sizeBytes = fileSize,
                 subfolderSegments = safeSegments
             )
@@ -219,45 +247,130 @@ class MediaStoragePublisher(private val context: Context) {
         }
     }
 
-    private fun publishToMediaStore(
+    /**
+     * Persists a durable app-owned offline lyrics/subtitle copy linked to a downloaded audio record
+     * inside `filesDir/shrey_lyrics`. Storing offline lyrics here guarantees reliable read access
+     * during offline playback across reboots without Scoped Storage permission expiry, while
+     * [deleteOfflineAudioLyrics] removes the file cleanly when the audio record is deleted.
+     */
+    fun publishOfflineAudioLyrics(
+        downloadId: String,
         sourceFile: File,
-        safeFilename: String,
-        mimeType: String,
-        mode: DownloadMode,
-        sizeBytes: Long,
-        subfolderSegments: List<String>
+        languageTag: String?,
+        extension: String
+    ): PublishedMedia {
+        if (!sourceFile.exists() || sourceFile.length() <= 0L) {
+            throw ShreyError.StorageWriteFailed("Offline lyrics file is missing or empty")
+        }
+
+        val lyricsDir = File(context.filesDir, OFFLINE_LYRICS_DIR_NAME).apply { mkdirs() }
+        val safeId = FilenameSanitizer.sanitizeBaseName(downloadId, fallback = "track").take(64)
+        val cleanLang = languageTag
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+            ?.let { FilenameSanitizer.sanitizeBaseName(it, fallback = "").take(20) }
+            ?.takeIf { it.isNotBlank() }
+        val cleanExt = extension.lowercase().trim().trimStart('.').ifBlank { "vtt" }
+        val baseName = if (cleanLang != null) "${safeId}.${cleanLang}" else safeId
+        val targetFile = File(lyricsDir, "$baseName.$cleanExt")
+
+        sourceFile.copyTo(targetFile, overwrite = true)
+
+        return PublishedMedia(
+            uriString = Uri.fromFile(targetFile).toString(),
+            displayName = targetFile.name,
+            mimeType = Formatters.mimeTypeForExtension(cleanExt),
+            sizeBytes = targetFile.length()
+        )
+    }
+
+    /**
+     * Deletes an app-owned offline lyrics file stored under `filesDir/shrey_lyrics`.
+     * Strictly verifies canonical containment so no arbitrary path can ever be deleted.
+     */
+    fun deleteOfflineAudioLyrics(uriString: String?): Boolean {
+        if (uriString.isNullOrBlank()) return false
+        return runCatching {
+            val uri = Uri.parse(uriString)
+            if (uri.scheme != ContentResolver.SCHEME_FILE) return@runCatching false
+            val path = uri.path ?: return@runCatching false
+            val lyricsRoot = File(context.filesDir, OFFLINE_LYRICS_DIR_NAME).canonicalFile
+            val target = File(path).canonicalFile
+            val rootPrefix = lyricsRoot.path.trimEnd(File.separatorChar) + File.separatorChar
+            if (!target.path.startsWith(rootPrefix)) return@runCatching false
+            target.exists() && target.delete()
+        }.getOrDefault(false)
+    }
+
+    private data class MediaStorePublishAttempt(
+        val label: String,
+        val collectionUri: Uri,
+        val relativePath: String,
+        val filename: String,
+        val insertMimeType: String,
+        val isAudioCollection: Boolean
+    )
+
+    private fun buildRelativePath(base: String, subfolderSegments: List<String>): String {
+        return if (subfolderSegments.isEmpty()) {
+            base
+        } else {
+            "$base/${subfolderSegments.joinToString("/")}"
+        }
+    }
+
+    private fun buildCollisionFallbackFilename(safeFilename: String): String {
+        val dotIndex = safeFilename.lastIndexOf('.')
+        val stem = if (dotIndex > 0) safeFilename.substring(0, dotIndex) else safeFilename
+        val ext = if (dotIndex > 0) safeFilename.substring(dotIndex) else ""
+        val suffix = (System.currentTimeMillis() % 100_000L).toString().padStart(5, '0')
+        return "${stem.take(96)} ($suffix)$ext"
+    }
+
+    private fun queryActualDisplayName(uri: Uri, fallback: String): String {
+        return runCatching {
+            context.contentResolver.query(
+                uri,
+                arrayOf(MediaStore.MediaColumns.DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                    if (idx >= 0 && !cursor.isNull(idx)) {
+                        cursor.getString(idx)?.takeIf { it.isNotBlank() }
+                    } else {
+                        null
+                    }
+                } else {
+                    null
+                }
+            }
+        }.getOrNull() ?: fallback
+    }
+
+    private fun insertAndWriteMediaStore(
+        attempt: MediaStorePublishAttempt,
+        sourceFile: File,
+        reportedMimeType: String,
+        sizeBytes: Long
     ): PublishedMedia {
         val resolver = context.contentResolver
-        val (collectionUri, baseRelativePath) = when (mode) {
-            DownloadMode.VIDEO_AUDIO, DownloadMode.VIDEO_ONLY -> {
-                MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) to
-                    "${Environment.DIRECTORY_MOVIES}/Shrey"
-            }
-            DownloadMode.AUDIO_ONLY -> {
-                MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) to
-                    "${Environment.DIRECTORY_MUSIC}/Shrey"
-            }
-            DownloadMode.THUMBNAIL_ONLY -> {
-                MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) to
-                    "${Environment.DIRECTORY_PICTURES}/Shrey"
-            }
-        }
-
-        val relativePath = if (subfolderSegments.isEmpty()) {
-            baseRelativePath
-        } else {
-            "$baseRelativePath/${subfolderSegments.joinToString("/")}"
-        }
-
         val values = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, safeFilename)
-            put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
-            put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
+            put(MediaStore.MediaColumns.DISPLAY_NAME, attempt.filename)
+            put(MediaStore.MediaColumns.MIME_TYPE, attempt.insertMimeType)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, attempt.relativePath)
             put(MediaStore.MediaColumns.IS_PENDING, 1)
+            if (attempt.isAudioCollection) {
+                put(MediaStore.Audio.Media.IS_MUSIC, 1)
+            }
         }
 
-        val itemUri = resolver.insert(collectionUri, values)
-            ?: throw ShreyError.StorageWriteFailed("MediaStore rejected creation of $safeFilename")
+        val itemUri = resolver.insert(attempt.collectionUri, values)
+            ?: throw IOException(
+                "MediaStore.insert returned null [${attempt.label}] mime=${attempt.insertMimeType} path=${attempt.relativePath}"
+            )
 
         try {
             resolver.openOutputStream(itemUri, "w")?.use { output ->
@@ -270,37 +383,202 @@ class MediaStoragePublisher(private val context: Context) {
                     }
                     output.flush()
                 }
-            } ?: throw IOException("Could not open MediaStore output stream")
+            } ?: throw IOException("Could not open MediaStore output stream [${attempt.label}]")
 
             val finalizeValues = ContentValues().apply {
                 put(MediaStore.MediaColumns.IS_PENDING, 0)
             }
             resolver.update(itemUri, finalizeValues, null, null)
 
+            val resolvedDisplayName = queryActualDisplayName(itemUri, attempt.filename)
             return PublishedMedia(
                 uriString = itemUri.toString(),
-                displayName = safeFilename,
-                mimeType = mimeType,
+                displayName = resolvedDisplayName,
+                mimeType = reportedMimeType,
                 sizeBytes = sizeBytes
             )
         } catch (t: Throwable) {
             runCatching { resolver.delete(itemUri, null, null) }
-            if (t is ShreyError) throw t
-            throw ShreyError.StorageWriteFailed("MediaStore write failed: ${t.message}")
+            throw t
         }
+    }
+
+    private fun publishToMediaStore(
+        sourceFile: File,
+        safeFilename: String,
+        extension: String,
+        mimeType: String,
+        mode: DownloadMode,
+        sizeBytes: Long,
+        subfolderSegments: List<String>
+    ): PublishedMedia {
+        val ext = extension.lowercase()
+        val dedupFilename = buildCollisionFallbackFilename(safeFilename)
+
+        val attempts: List<MediaStorePublishAttempt> = when (mode) {
+            DownloadMode.AUDIO_ONLY -> {
+                val musicUri = MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                val musicPath = buildRelativePath("${Environment.DIRECTORY_MUSIC}/Shrey", subfolderSegments)
+                val downloadsUri = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                val downloadsPath = buildRelativePath("${Environment.DIRECTORY_DOWNLOADS}/Shrey", subfolderSegments)
+
+                buildList {
+                    if (ext !in MEDIASTORE_AUDIO_UNFRIENDLY_EXTENSIONS) {
+                        val audioMimes = when (ext) {
+                            "opus" -> listOf("audio/opus", "audio/ogg")
+                            "m4a" -> listOf("audio/mp4", "audio/m4a")
+                            else -> listOf(mimeType)
+                        }.distinct()
+                        audioMimes.forEachIndexed { idx, candidateMime ->
+                            add(
+                                MediaStorePublishAttempt(
+                                    label = "MediaStore.Audio#$idx",
+                                    collectionUri = musicUri,
+                                    relativePath = musicPath,
+                                    filename = safeFilename,
+                                    insertMimeType = candidateMime,
+                                    isAudioCollection = true
+                                )
+                            )
+                        }
+                        add(
+                            MediaStorePublishAttempt(
+                                label = "MediaStore.Audio#dedup",
+                                collectionUri = musicUri,
+                                relativePath = musicPath,
+                                filename = dedupFilename,
+                                insertMimeType = audioMimes.first(),
+                                isAudioCollection = true
+                            )
+                        )
+                    }
+                    // Fallback to MediaStore.Downloads for containers whose extension Android's MimeMap
+                    // maps to video/* (e.g. .webm Opus audio) or when OEM MediaStore.Audio rejects MIME.
+                    add(
+                        MediaStorePublishAttempt(
+                            label = "MediaStore.Downloads#audio",
+                            collectionUri = downloadsUri,
+                            relativePath = downloadsPath,
+                            filename = safeFilename,
+                            insertMimeType = mimeType,
+                            isAudioCollection = false
+                        )
+                    )
+                    add(
+                        MediaStorePublishAttempt(
+                            label = "MediaStore.Downloads#dedup",
+                            collectionUri = downloadsUri,
+                            relativePath = downloadsPath,
+                            filename = dedupFilename,
+                            insertMimeType = mimeType,
+                            isAudioCollection = false
+                        )
+                    )
+                    if (mimeType != "application/octet-stream") {
+                        add(
+                            MediaStorePublishAttempt(
+                                label = "MediaStore.Downloads#octet",
+                                collectionUri = downloadsUri,
+                                relativePath = downloadsPath,
+                                filename = dedupFilename,
+                                insertMimeType = "application/octet-stream",
+                                isAudioCollection = false
+                            )
+                        )
+                    }
+                }
+            }
+            DownloadMode.VIDEO_AUDIO, DownloadMode.VIDEO_ONLY -> {
+                val videoUri = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                val videoPath = buildRelativePath("${Environment.DIRECTORY_MOVIES}/Shrey", subfolderSegments)
+                listOf(
+                    MediaStorePublishAttempt(
+                        label = "MediaStore.Video",
+                        collectionUri = videoUri,
+                        relativePath = videoPath,
+                        filename = safeFilename,
+                        insertMimeType = mimeType,
+                        isAudioCollection = false
+                    ),
+                    MediaStorePublishAttempt(
+                        label = "MediaStore.Video#dedup",
+                        collectionUri = videoUri,
+                        relativePath = videoPath,
+                        filename = dedupFilename,
+                        insertMimeType = mimeType,
+                        isAudioCollection = false
+                    )
+                )
+            }
+            DownloadMode.THUMBNAIL_ONLY -> {
+                val imageUri = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                val imagePath = buildRelativePath("${Environment.DIRECTORY_PICTURES}/Shrey", subfolderSegments)
+                listOf(
+                    MediaStorePublishAttempt(
+                        label = "MediaStore.Images",
+                        collectionUri = imageUri,
+                        relativePath = imagePath,
+                        filename = safeFilename,
+                        insertMimeType = mimeType,
+                        isAudioCollection = false
+                    ),
+                    MediaStorePublishAttempt(
+                        label = "MediaStore.Images#dedup",
+                        collectionUri = imageUri,
+                        relativePath = imagePath,
+                        filename = dedupFilename,
+                        insertMimeType = mimeType,
+                        isAudioCollection = false
+                    )
+                )
+            }
+        }
+
+        var lastError: Throwable? = null
+        val failureNotes = mutableListOf<String>()
+        for (attempt in attempts) {
+            try {
+                return insertAndWriteMediaStore(
+                    attempt = attempt,
+                    sourceFile = sourceFile,
+                    reportedMimeType = mimeType,
+                    sizeBytes = sizeBytes
+                )
+            } catch (t: Throwable) {
+                lastError = t
+                val msg = t.message.orEmpty()
+                val lower = msg.lowercase()
+                if (lower.contains("enospc") || lower.contains("no space left")) {
+                    throw ShreyError.InsufficientStorage("MediaStore write failed (ENOSPC): $msg")
+                }
+                val note = "${attempt.label}(${attempt.insertMimeType}) -> ${t::class.java.simpleName}: ${msg.take(180)}"
+                failureNotes += note
+                Log.w(TAG, "MediaStore publish attempt failed for mode=$mode ext=$ext: $note")
+            }
+        }
+
+        val summary = failureNotes.joinToString(" | ")
+        Log.e(TAG, "All MediaStore publish attempts failed for mode=$mode ext=$ext size=$sizeBytes: $summary", lastError)
+        throw ShreyError.StorageWriteFailed("MediaStore publish failed [mode=$mode ext=$ext]: $summary")
     }
 
     private fun publishToSafTree(
         sourceFile: File,
         treeUriString: String,
         safeFilename: String,
+        extension: String,
         mimeType: String,
+        mode: DownloadMode?,
         sizeBytes: Long,
         subfolderSegments: List<String>
     ): PublishedMedia {
         val treeUri = Uri.parse(treeUriString)
         val rootDir = DocumentFile.fromTreeUri(context, treeUri)
         if (rootDir == null || !rootDir.exists() || !rootDir.canWrite()) {
+            Log.e(
+                TAG,
+                "SAF root unavailable/non-writable mode=$mode ext=$extension authority=${treeUri.authority}"
+            )
             throw ShreyError.StorageWriteFailed("Custom destination folder permission is unavailable or revoked")
         }
 
@@ -314,8 +592,30 @@ class MediaStoragePublisher(private val context: Context) {
         val existingNames = targetDir.listFiles().mapNotNull { it.name }.toSet()
         val uniqueFilename = FilenameSanitizer.deduplicateFilename(safeFilename, existingNames)
 
-        val targetDoc = targetDir.createFile(mimeType, uniqueFilename)
-            ?: throw ShreyError.StorageWriteFailed("Could not create document in selected folder")
+        val targetDoc = runCatching { targetDir.createFile(mimeType, uniqueFilename) }
+            .onFailure { err ->
+                Log.w(
+                    TAG,
+                    "SAF createFile failed for mime=$mimeType ext=$extension (${err::class.java.simpleName}: ${err.message}); retrying with octet-stream"
+                )
+            }
+            .getOrNull()
+            ?: runCatching {
+                if (mimeType != "application/octet-stream") {
+                    targetDir.createFile("application/octet-stream", uniqueFilename)
+                } else {
+                    null
+                }
+            }.getOrNull()
+            ?: run {
+                Log.e(
+                    TAG,
+                    "SAF createFile returned null for mode=$mode ext=$extension mime=$mimeType authority=${treeUri.authority}"
+                )
+                throw ShreyError.StorageWriteFailed(
+                    "SAF could not create document [mode=$mode ext=$extension mime=$mimeType]"
+                )
+            }
 
         try {
             context.contentResolver.openOutputStream(targetDoc.uri, "w")?.use { output ->
@@ -338,8 +638,15 @@ class MediaStoragePublisher(private val context: Context) {
             )
         } catch (t: Throwable) {
             runCatching { targetDoc.delete() }
+            Log.e(
+                TAG,
+                "SAF stream write failed for mode=$mode ext=$extension mime=$mimeType: ${t::class.java.simpleName}: ${t.message}",
+                t
+            )
             if (t is ShreyError) throw t
-            throw ShreyError.StorageWriteFailed("Custom folder write failed: ${t.message}")
+            throw ShreyError.StorageWriteFailed(
+                "Custom folder write failed [mode=$mode ext=$extension] (${t::class.java.simpleName}): ${t.message}"
+            )
         }
     }
 

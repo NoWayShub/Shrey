@@ -1,7 +1,7 @@
 <resources>
     <string name="app_name">Shrey</string>
     <string name="app_tagline">Save what matters.</string>
-    <string name="app_version_display">Version 0.0.5-beta</string>
+    <string name="app_version_display">Version 1.0.0</string>
 
     <!-- Navigation -->
     <string name="nav_home">Home</string>
@@ -79,4 +79,5 @@
     <string name="notification_channel_updates">Updates</string>
     <string name="notification_channel_updates_desc">Notifications when a new version of Shrey is available</string>
     <string name="notification_update_available_title">Shrey update available</string>
+    <string name="notification_channel_audio_playback">Audio Playback</string>
 </resources>

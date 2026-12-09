@@ -3,6 +3,7 @@ package com.shrey.downloader.feature.home
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.shrey.downloader.core.engine.AudioSubtitleSelector
 import com.shrey.downloader.core.engine.CollectionExtractor
 import com.shrey.downloader.core.engine.EngineCoordinator
 import com.shrey.downloader.core.engine.FormatSelectionMapper
@@ -185,9 +186,13 @@ class HomeViewModel(
 
     private var extractionJob: Job? = null
     private val extractionToken = AtomicLong(0L)
+    private var lastDismissedDetail: Pair<String, HomeUiState>? = null
 
     fun onUrlChanged(newValue: String) {
         _urlInput.value = newValue
+        if (lastDismissedDetail?.first != newValue.trim()) {
+            lastDismissedDetail = null
+        }
         if (newValue.isBlank() && (_uiState.value is HomeUiState.Error || _uiState.value is HomeUiState.AmbiguousUrl)) {
             _uiState.value = HomeUiState.Idle
         }
@@ -196,6 +201,7 @@ class HomeViewModel(
     fun onClearUrl() {
         extractionJob?.cancel()
         extractionToken.incrementAndGet()
+        lastDismissedDetail = null
         _urlInput.value = ""
         _uiState.value = HomeUiState.Idle
     }
@@ -203,17 +209,30 @@ class HomeViewModel(
     fun dismissDetail() {
         extractionJob?.cancel()
         extractionToken.incrementAndGet()
+        val current = _uiState.value
+        val currentUrl = _urlInput.value.trim()
+        if (currentUrl.isNotBlank() &&
+            (current is HomeUiState.Ready ||
+                current is HomeUiState.PlaylistReady ||
+                current is HomeUiState.ChannelReady)
+        ) {
+            lastDismissedDetail = currentUrl to current
+        }
         _uiState.value = HomeUiState.Idle
     }
 
     fun onPasteClipboardText(clipboardText: String?) {
         if (clipboardText.isNullOrBlank()) return
         val extracted = UrlValidator.extractFirstUrlFromSharedText(clipboardText) ?: clipboardText.trim()
+        if (lastDismissedDetail?.first != extracted) {
+            lastDismissedDetail = null
+        }
         _urlInput.value = extracted
     }
 
     fun onSharedTextReceived(sharedText: String?) {
         val extracted = UrlValidator.extractFirstUrlFromSharedText(sharedText) ?: return
+        lastDismissedDetail = null
         _urlInput.value = extracted
         _incomingShareEvents.tryEmit(Unit)
         analyzeCurrentUrl()
@@ -235,6 +254,14 @@ class HomeViewModel(
         }
 
         _urlInput.value = classified.normalizedUrl
+
+        val cached = lastDismissedDetail
+        if (cached != null && (cached.first == raw || cached.first == classified.normalizedUrl)) {
+            lastDismissedDetail = null
+            _uiState.value = cached.second
+            return
+        }
+        lastDismissedDetail = null
 
         when (classified.sourceType) {
             MediaSourceType.AMBIGUOUS_VIDEO_OR_PLAYLIST -> {
@@ -566,35 +593,38 @@ class HomeViewModel(
         viewModelScope.launch {
             val currentSettings = settingsDataStore.settingsFlow.first()
             val downloadId = UUID.randomUUID().toString()
-            val supportsSubtitles = current.selectedMode == DownloadMode.VIDEO_AUDIO ||
+            val supportsVideoSubtitles = current.selectedMode == DownloadMode.VIDEO_AUDIO ||
                 current.selectedMode == DownloadMode.VIDEO_ONLY
-            val subtitleSelection = if (supportsSubtitles &&
-                current.subtitleMode != SubtitleMode.OFF &&
-                current.selectedSubtitleLangs.isNotEmpty()
-            ) {
-                val trackByCode = when (current.subtitleMode) {
-                    SubtitleMode.MANUAL -> current.media.manualSubtitles
-                    SubtitleMode.AUTO -> current.media.automaticSubtitles
-                    SubtitleMode.OFF -> emptyList()
-                }.associateBy { it.languageCode }
-                val validCodes = current.selectedSubtitleLangs
-                    .filter { it in trackByCode }
-                    .distinct()
-                if (validCodes.isEmpty()) {
-                    SubtitleSelection.NONE
-                } else {
-                    SubtitleSelection(
-                        mode = current.subtitleMode,
-                        languageCodes = validCodes,
-                        languageLabels = validCodes.mapNotNull { trackByCode[it]?.languageName }
-                    )
+            val subtitleSelection = when {
+                supportsVideoSubtitles &&
+                    current.subtitleMode != SubtitleMode.OFF &&
+                    current.selectedSubtitleLangs.isNotEmpty() -> {
+                    val trackByCode = when (current.subtitleMode) {
+                        SubtitleMode.MANUAL -> current.media.manualSubtitles
+                        SubtitleMode.AUTO -> current.media.automaticSubtitles
+                        SubtitleMode.OFF -> emptyList()
+                    }.associateBy { it.languageCode }
+                    val validCodes = current.selectedSubtitleLangs
+                        .filter { it in trackByCode }
+                        .distinct()
+                    if (validCodes.isEmpty()) {
+                        SubtitleSelection.NONE
+                    } else {
+                        SubtitleSelection(
+                            mode = current.subtitleMode,
+                            languageCodes = validCodes,
+                            languageLabels = validCodes.mapNotNull { trackByCode[it]?.languageName }
+                        )
+                    }
                 }
-            } else {
-                SubtitleSelection.NONE
+                current.selectedMode == DownloadMode.AUDIO_ONLY -> {
+                    AudioSubtitleSelector.selectForMedia(current.media)
+                }
+                else -> SubtitleSelection.NONE
             }
             val qualityWithSub = buildString {
                 append("${current.selectedMode.label} · ${chosen.label}")
-                if (subtitleSelection.isEnabled) {
+                if (supportsVideoSubtitles && subtitleSelection.isEnabled) {
                     append(" · CC ${subtitleSelection.summaryLabel()}")
                 }
             }
@@ -614,7 +644,8 @@ class HomeViewModel(
                 requiresMerge = chosen.requiresMerge,
                 destinationTreeUri = currentSettings.customDestinationUri,
                 mediaId = current.media.id,
-                subtitleSelection = subtitleSelection
+                subtitleSelection = subtitleSelection,
+                preferredAudioLanguage = current.media.language
             )
             downloadQueueManager.enqueue(request)
             val latest = _uiState.value

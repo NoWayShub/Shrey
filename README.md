@@ -29,9 +29,10 @@ Download videos, playlists, channels, audio tracks, subtitles, and thumbnails di
   - **Audio Only:** Original stream extraction or FFmpeg transcoding to `M4A`, `MP3`, or `Opus` with embedded metadata.
   - **Video Only:** Isolated video stream downloads without audio muxing.
   - **Thumbnail Only:** Source thumbnail downloads with optional `JPG` or `PNG` conversion.
-- **Subtitles:** Supports manual and auto-generated multi-language subtitle tracks (`SRT`/`VTT` with FFmpeg conversion to `.srt`), saved as sidecar files alongside downloaded video media.
+- **Subtitles & Offline Synchronized Lyrics:** Supports manual and auto-generated multi-language subtitle tracks (`SRT`/`VTT`/`LRC`), sidecar storage, and synchronized offline lyrics playback in **Shrey Music**.
+- **Shrey Music Player:** Integrated background audio playback via AndroidX Media3 (`ExoPlayer` / `MediaSessionService`) with queue management, lockscreen media controls, mini player bar, and synchronized lyrics view.
 - **Playlists & Channel Bulk Downloads:** Paginated `--flat-playlist` discovery (`50` entries per chunk) for playlists and YouTube channels (`Videos`, `Shorts`, and `Completed Streams` tabs), bulk quality presets, item count limits, deduplication, and subfolder organization.
-- **Durable Queue & Background Service:** Room-backed sequential queue (`concurrency = 1`) with process-death recovery, Android `dataSync` Foreground Service notifications with progress and cancellation, and metered-network policy checks.
+- **Durable Queue & Background Service:** Room-backed sequential queue (`concurrency = 1`) with process-death recovery, Android `dataSync` Foreground Service notifications with progress/cancellation, `WorkManager` background worker fallback, and metered-network policy checks.
 - **Scoped Storage & SAF:** Atomic pending writes via Android MediaStore (`Movies/Shrey`, `Music/Shrey`, `Pictures/Shrey`) or custom folders via Storage Access Framework (`DocumentFile`).
 - **Share Target:** Accepts links sent directly from browsers and other Android apps via the system Share sheet (`ACTION_SEND`).
 - **Update Verification:** Manual and WorkManager-scheduled checks for app releases and `yt-dlp` updates, protected by ECDSA-SHA256 manifest verification, SHA-256 / signing-certificate checks, and staged rollback support.
@@ -79,7 +80,8 @@ Verify downloaded APK checksums against the SHA-256 digest published in each rel
 2. Tap the APK file on your Android 10+ device to install or update.
 3. If prompted, permit your browser or file manager under **Settings > Apps > Special app access > Install unknown apps**.
 4. Launch **Shrey** and grant notification permission when requested so active foreground downloads display live progress.
-5. Upgrading from an earlier official Shrey release preserves existing queue history, library records, and preferences when signed with the same release certificate.
+5. Upgrading from an earlier `v1.0.0+` release preserves existing queue history, library records, and preferences when signed with the same release certificate.
+6. **Upgrading from Beta Builds (`v0.0.1-beta`–`v0.0.5-beta`):** `v1.0.0` introduces a **new permanent production signing certificate** (`8879A799D63A6B7A98296740FF2ABD9E482C7EE25EC1D721AF0E073352C9E57C`). In-place upgrades over old betas are blocked by Android. Please back up any important app data or preferences and **uninstall the old beta before installing `v1.0.0`**. Media files saved to shared `Movies`, `Music`, `Pictures`, and `Downloads` folders remain preserved.
 
 ---
 
@@ -114,8 +116,8 @@ Build a production-signed release APK (configure `KEYSTORE_PATH`, `STORE_PASSWOR
 
 ## FAQ
 
-- **Why is the APK around 240–250 MB?**  
-  Shrey embeds native `Python`, `yt-dlp`, `QuickJS`, and `FFmpeg` libraries across four Android ABIs (`arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`) so downloads and conversions run offline-capable on-device without external dependencies.
+- **Why is the APK around 196 MB (or ~240 MB unminified)?**  
+  Shrey embeds native `Python`, `yt-dlp`, `QuickJS`, and `FFmpeg` libraries across four Android ABIs (`arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`) so downloads and conversions run offline-capable on-device without external dependencies. Release builds enable R8 minification and resource shrinking (`196.39 MB` in `v1.0.0`).
 - **Which URLs and formats are supported?**  
   Any media link supported by the bundled `yt-dlp` release that does not require DRM decryption, live-stream capture, or private authentication cookies.
 - **Why do some sites fail or report missing JavaScript solver challenges?**  

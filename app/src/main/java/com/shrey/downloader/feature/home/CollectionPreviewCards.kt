@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -111,6 +110,8 @@ import com.shrey.downloader.domain.model.BulkQualityPreset
 import com.shrey.downloader.domain.model.ChannelContentTab
 import com.shrey.downloader.domain.model.ChannelScopePreset
 import com.shrey.downloader.domain.model.CollectionEntry
+import com.shrey.downloader.navigation.LocalShreyBottomBarPadding
+import com.shrey.downloader.navigation.rememberShreyBottomScrollClearance
 
 private val CollectionCardShape = RoundedCornerShape(18.dp)
 private val CollectionSheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
@@ -204,14 +205,16 @@ fun PlaylistPreviewCard(
     onStartPlaylistDownload: () -> Unit,
     onOpenDownloads: () -> Unit,
     modifier: Modifier = Modifier,
-    onBack: (() -> Unit)? = null
+    onBack: (() -> Unit)? = null,
+    contentBottomPadding: PaddingValues? = null
 ) {
     val palette = ShreyThemeTokens.palette
     val haptics = rememberShreyHaptics()
     val context = LocalContext.current
     val density = LocalDensity.current
     val statusBarTop = with(density) { WindowInsets.statusBars.getTop(this).toDp() }
-    val navBarBottom = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
+    val effectiveBottomPadding = contentBottomPadding ?: LocalShreyBottomBarPadding.current
+    val bottomScrollClearance = rememberShreyBottomScrollClearance(effectiveBottomPadding)
     val gridState = rememberLazyGridState()
 
     val preview = state.preview
@@ -307,7 +310,7 @@ fun PlaylistPreviewCard(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 680.dp),
-            contentPadding = PaddingValues(bottom = navBarBottom + 24.dp),
+            contentPadding = PaddingValues(bottom = bottomScrollClearance),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             // 1. Unified Hero Cover + Overlapping Ambient Info Sheet
@@ -780,14 +783,16 @@ fun ChannelPreviewCard(
     onSelectAllChannel: () -> Unit = {},
     onDeselectAllChannel: () -> Unit = {},
     onStartSelectedChannel: () -> Unit = {},
-    onRequestDownloadAll: () -> Unit = onRequestConfirm
+    onRequestDownloadAll: () -> Unit = onRequestConfirm,
+    contentBottomPadding: PaddingValues? = null
 ) {
     val palette = ShreyThemeTokens.palette
     val haptics = rememberShreyHaptics()
     val context = LocalContext.current
     val density = LocalDensity.current
     val statusBarTop = with(density) { WindowInsets.statusBars.getTop(this).toDp() }
-    val navBarBottom = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
+    val effectiveBottomPadding = contentBottomPadding ?: LocalShreyBottomBarPadding.current
+    val bottomScrollClearance = rememberShreyBottomScrollClearance(effectiveBottomPadding)
     val gridState = rememberLazyGridState()
 
     val preview = state.preview
@@ -892,7 +897,7 @@ fun ChannelPreviewCard(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 680.dp),
-            contentPadding = PaddingValues(bottom = navBarBottom + 24.dp),
+            contentPadding = PaddingValues(bottom = bottomScrollClearance),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             // 1. Unified Channel Banner + Ambient Header + Identity + CTAs + Category Tabs

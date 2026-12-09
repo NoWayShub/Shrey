@@ -1,5 +1,7 @@
 package com.shrey.downloader.core.engine
 
+import android.util.Log
+import com.shrey.downloader.core.utilities.Formatters
 import com.shrey.downloader.core.validation.ClassifiedMediaUrl
 import com.shrey.downloader.core.validation.MediaUrlClassifier
 import com.shrey.downloader.core.validation.UrlValidationResult
@@ -241,6 +243,22 @@ class YtDlpCollectionExtractor(
             is UrlValidationResult.Valid -> check
         }
 
+        val host = Formatters.extractSafeHost(validated.normalizedUrl)
+        val stage = if (tab != null) "channel_tab_${tab.name.lowercase()}" else "playlist_extract"
+        val remainingCooldown = HostRateLimitTracker.remainingCooldownSeconds(host)
+        if (remainingCooldown > 0L) {
+            Log.w(
+                TAG,
+                "stage=$stage outcome=cooldown_blocked host=$host remaining=${remainingCooldown}s"
+            )
+            return Result.failure(
+                ShreyError.RateLimited(
+                    details = "Host cooldown active for $host (${remainingCooldown}s remaining)",
+                    retryAfterSeconds = remainingCooldown
+                )
+            )
+        }
+
         val initResult = engineCoordinator.ensureInitialized()
         if (initResult.isFailure) {
             val err = initResult.exceptionOrNull() as? ShreyError
@@ -251,6 +269,7 @@ class YtDlpCollectionExtractor(
         val processId = "collect_${UUID.randomUUID()}"
         activeExtractionIds.add(processId)
         val endIndex = startIndex + pageSize - 1
+        val startedAtMs = System.currentTimeMillis()
 
         return try {
             withTimeout(COLLECTION_TIMEOUT_MS) {
@@ -267,6 +286,8 @@ class YtDlpCollectionExtractor(
                         addOption("--cache-dir", cacheDir.absolutePath)
                         addOption("--ignore-errors")
                         addOption("--socket-timeout", "25")
+                        addOption("--extractor-retries", "1")
+                        addOption("--retries", "1")
                     }
 
                     val response = runInterruptible {
@@ -275,14 +296,21 @@ class YtDlpCollectionExtractor(
 
                     val stdout = response.out.orEmpty().trim()
                     val stderr = response.err.orEmpty()
+                    val durationMs = System.currentTimeMillis() - startedAtMs
                     if (stdout.isBlank() || stdout.equals("null", ignoreCase = true)) {
-                        return@withContext Result.failure(
-                            ErrorTranslator.translateCollectionError(
-                                rawMessage = stderr.ifBlank { "Empty collection response" },
-                                isDynamicMix = classified.isDynamicMixPlaylist,
-                                throwable = IllegalStateException("Empty collection response")
-                            )
+                        val rawErr = stderr.ifBlank { "Empty collection response" }
+                        val translated = ErrorTranslator.translateCollectionError(
+                            rawMessage = rawErr,
+                            isDynamicMix = classified.isDynamicMixPlaylist,
+                            throwable = IllegalStateException("Empty collection response")
                         )
+                        val finalErr = applyRateLimitCooldownIfNeeded(host, translated)
+                        val summary = ErrorTranslator.summarizeForLog(rawErr, null, finalErr)
+                        Log.e(
+                            TAG,
+                            "stage=$stage outcome=empty_error host=$host id=$processId durationMs=$durationMs ${summary.toLogString()}"
+                        )
+                        return@withContext Result.failure(finalErr)
                     }
 
                     val preview = CollectionJsonParser.parseCollectionPage(
@@ -294,13 +322,25 @@ class YtDlpCollectionExtractor(
                         warnings = extractWarnings(stderr)
                     )
                     if (tab == null && preview.entries.isEmpty()) {
-                        return@withContext Result.failure(
-                            ErrorTranslator.translateCollectionError(
-                                rawMessage = stderr.ifBlank { "Playlist returned no videos" },
-                                isDynamicMix = classified.isDynamicMixPlaylist
-                            )
+                        val rawErr = stderr.ifBlank { "Playlist returned no videos" }
+                        val translated = ErrorTranslator.translateCollectionError(
+                            rawMessage = rawErr,
+                            isDynamicMix = classified.isDynamicMixPlaylist
                         )
+                        val finalErr = applyRateLimitCooldownIfNeeded(host, translated)
+                        val summary = ErrorTranslator.summarizeForLog(rawErr, null, finalErr)
+                        Log.e(
+                            TAG,
+                            "stage=$stage outcome=no_entries host=$host id=$processId durationMs=$durationMs ${summary.toLogString()}"
+                        )
+                        return@withContext Result.failure(finalErr)
                     }
+
+                    HostRateLimitTracker.recordSuccess(host)
+                    Log.i(
+                        TAG,
+                        "stage=$stage outcome=success host=$host id=$processId durationMs=$durationMs entries=${preview.entries.size} start=$startIndex"
+                    )
                     Result.success(preview)
                 }
             }
@@ -309,16 +349,30 @@ class YtDlpCollectionExtractor(
             throw ce
         } catch (t: Throwable) {
             runCatching { YoutubeDL.getInstance().destroyProcessById(processId) }
-            Result.failure(
-                ErrorTranslator.translateCollectionError(
-                    rawMessage = t.message.orEmpty(),
-                    isDynamicMix = classified.isDynamicMixPlaylist,
-                    throwable = t
-                )
+            val translated = ErrorTranslator.translateCollectionError(
+                rawMessage = t.message.orEmpty(),
+                isDynamicMix = classified.isDynamicMixPlaylist,
+                throwable = t
             )
+            val finalErr = applyRateLimitCooldownIfNeeded(host, translated)
+            val summary = ErrorTranslator.summarizeForLog(t.message.orEmpty(), t, finalErr)
+            Log.e(
+                TAG,
+                "stage=$stage outcome=error host=$host id=$processId durationMs=${System.currentTimeMillis() - startedAtMs} ${summary.toLogString()}"
+            )
+            Result.failure(finalErr)
         } finally {
             activeExtractionIds.remove(processId)
         }
+    }
+
+    private fun applyRateLimitCooldownIfNeeded(host: String, error: ShreyError): ShreyError {
+        if (error !is ShreyError.RateLimited) return error
+        val appliedSeconds = HostRateLimitTracker.recordRateLimit(host, error.retryAfterSeconds)
+        return ShreyError.RateLimited(
+            details = error.technicalDetails,
+            retryAfterSeconds = appliedSeconds
+        )
     }
 
     override suspend fun cancelExtraction(requestId: String) {
@@ -359,6 +413,7 @@ class YtDlpCollectionExtractor(
     }
 
     companion object {
+        private const val TAG = "ShreyExtract"
         private const val MAX_PAGE_SIZE = 100
         private const val COLLECTION_TIMEOUT_MS = 60_000L
     }

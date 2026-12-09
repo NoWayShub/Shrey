@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.0.0] - 2026-12-09
+
+### Added
+- **Shrey Music Player (`core/player/`, `feature/player/`):** Native AndroidX Media3 (`1.11.1`) audio playback service (`ShreyAudioPlaybackService`), playback controller, queue management (`PlaybackQueueView`), full `NowPlayingSheet`, mini player bar (`ShreyMiniPlayerBar`), ambient media backdrop (`PlayerAmbientBackdrop`), lockscreen/notification media controls, audio focus, and noisy-output pause handling.
+- **Offline Synchronized Lyrics (`core/player/lyrics/`, `SyncedLyricsView`):** Local timed-lyrics parser (`TimedLyricsParser`) and cache (`OfflineLyricsRepository`) supporting `LRC`, enhanced word-timed `LRC`, `WebVTT`, and `SRT` sidecar tracks paired with downloaded audio.
+- **Durable WorkManager Background Downloads (`ShreyDownloadWorker`, `HostRateLimitTracker`):** Background worker fallback for Android 12–16 background execution restrictions alongside foreground `ShreyDownloadService` and host rate-limit tracking.
+- **Audio Subtitle Selector (`AudioSubtitleSelector`):** Dedicated subtitle/lyrics track matching and selection for downloaded media and audio tracks.
+
+### Changed / Security
+- **Production Release Signing Identity:** Rotated permanently to the new `v1.0.0+` release signing certificate (`8879A799D63A6B7A98296740FF2ABD9E482C7EE25EC1D721AF0E073352C9E57C`), strictly pinned in `UpdateTrustConfig.PINNED_RELEASE_SIGNING_CERT_SHA256` and enforced by `ApkUpdateVerifier` and `UpdateManager`.
+- **Upgrading from Beta Builds (`v0.0.1-beta`–`v0.0.5-beta`):** Because `v1.0.0` uses a new production signing certificate, in-place upgrades over old beta builds are incompatible. Beta users must back up any needed app data and uninstall the old beta before performing a fresh installation of `v1.0.0`.
+- **Updated Bundled Engine & Release Optimization:** Updated bundled `yt-dlp` baseline (`2026.12.06` with `yt-dlp-ejs` `0.9.0`, `FFmpeg` `7.1.1`) and enabled R8 code minification and resource shrinking (`app/proguard-rules.pro`), reducing release APK size to `196.39 MB`.
+
+---
+
+## [0.0.5-beta] - 2026-12-01
+
+### Added
+- **Multi-Language Subtitles:** Manual and auto-generated caption discovery (`YtDlpJsonParser`), `.srt` FFmpeg conversion (`YtDlpDownloadEngine`), and sidecar publishing (`MediaStoragePublisher.publishSidecarSubtitle`).
+- **Safer MediaStore & SAF Deletion:** Consent-aware deletion handling `RecoverableSecurityException` and `DocumentsContract` without dropping Room records before user confirmation.
+- **Engine Diagnostics & Stale Archive Refresh:** QuickJS (`libqjs.so`) / `yt_dlp_ejs` loadability probes, SHA-256 stale archive refresh (`EngineCoordinator`), and `ShreyPerfMonitor`.
+
+---
+
 ## [0.0.4-beta] - 2026-11-26
 
 ### Added

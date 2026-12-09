@@ -65,6 +65,7 @@ fun SettingsUpdatesCard(
     var showReleaseNotesDialog by remember { mutableStateOf(false) }
 
     val app = snapshot.app
+    val releaseUrl = app.releasePageUrl ?: "https://github.com/NoWayShub/Shrey/releases"
     val isChecking = snapshot.checkState == UpdateCheckState.CHECKING
     val isFailed = snapshot.checkState == UpdateCheckState.FAILED
     val hasAppUpdate = app.updateAvailable && !isFailed
@@ -170,7 +171,19 @@ fun SettingsUpdatesCard(
             Spacer(Modifier.height(14.dp))
 
             // Primary App Update CTA when an update is ready or verified
-            if (app.verifiedApkUri != null) {
+            if (hasAppUpdate && app.requiresFreshInstallForSigningChange) {
+                ShreyActionButton(
+                    text = "Open Release Page",
+                    leadingIcon = Icons.AutoMirrored.Outlined.OpenInNew,
+                    useAccentFill = true,
+                    onClick = { onOpenReleasePage(releaseUrl) },
+                    height = 48.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("updates_open_release_for_fresh_install_button")
+                )
+                Spacer(Modifier.height(8.dp))
+            } else if (app.verifiedApkUri != null) {
                 ShreyActionButton(
                     text = "Install Update",
                     leadingIcon = Icons.AutoMirrored.Outlined.OpenInNew,
@@ -276,7 +289,6 @@ fun SettingsUpdatesCard(
     }
 
     if (showReleaseNotesDialog) {
-        val releaseUrl = app.releasePageUrl ?: "https://github.com/NoWayShub/Shrey/releases"
         AlertDialog(
             onDismissRequest = { showReleaseNotesDialog = false },
             title = {

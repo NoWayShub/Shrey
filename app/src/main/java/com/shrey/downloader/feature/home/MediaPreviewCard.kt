@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -103,6 +102,8 @@ import com.shrey.downloader.domain.model.FormatOption
 import com.shrey.downloader.domain.model.MediaInfo
 import com.shrey.downloader.domain.model.SubtitleMode
 import com.shrey.downloader.domain.model.ThumbnailOutputFormat
+import com.shrey.downloader.navigation.LocalShreyBottomBarPadding
+import com.shrey.downloader.navigation.rememberShreyBottomScrollClearance
 import java.util.Locale
 
 /**
@@ -129,14 +130,16 @@ fun MediaPreviewCard(
     onBack: (() -> Unit)? = null,
     onSubtitleModeSelected: (SubtitleMode) -> Unit = {},
     onToggleSubtitleLanguage: (String) -> Unit = {},
-    onClearAllSubtitles: () -> Unit = {}
+    onClearAllSubtitles: () -> Unit = {},
+    contentBottomPadding: PaddingValues? = null
 ) {
     val palette = ShreyThemeTokens.palette
     val haptics = rememberShreyHaptics()
     val context = LocalContext.current
     val density = LocalDensity.current
     val statusBarTop = with(density) { WindowInsets.statusBars.getTop(this).toDp() }
-    val navBarBottom = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
+    val effectiveBottomPadding = contentBottomPadding ?: LocalShreyBottomBarPadding.current
+    val bottomScrollClearance = rememberShreyBottomScrollClearance(effectiveBottomPadding)
     val scrollState = rememberScrollState()
     val media = state.media
 
@@ -921,7 +924,7 @@ fun MediaPreviewCard(
                         }
                     }
 
-                    Spacer(Modifier.height(navBarBottom + 24.dp))
+                    Spacer(Modifier.height(bottomScrollClearance))
                 }
             }
         }

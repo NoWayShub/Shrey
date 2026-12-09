@@ -43,8 +43,30 @@ sealed interface ApkVerificationResult {
  */
 class ApkUpdateVerifier(
     private val expectedPackageName: String = UpdateTrustConfig.EXPECTED_PACKAGE_NAME,
-    private val pinnedSigningCertSha256: String = UpdateTrustConfig.PINNED_RELEASE_SIGNING_CERT_SHA256
+    private val pinnedSigningCertSha256: String = UpdateTrustConfig.PINNED_RELEASE_SIGNING_CERT_SHA256,
+    private val retiredBetaSigningCertSha256: String = UpdateTrustConfig.RETIRED_BETA_SIGNING_CERT_SHA256
 ) {
+
+    fun checkInstalledSigningCompatibility(context: Context): String? {
+        if (pinnedSigningCertSha256.isBlank()) return null
+        return checkInstalledSigningCompatibility(readInstalledSigningCertSha256Digests(context))
+    }
+
+    fun checkInstalledSigningCompatibility(installedSigningCertSha256Digests: Set<String>): String? {
+        if (pinnedSigningCertSha256.isBlank()) return null
+        val normalizedInstalled = installedSigningCertSha256Digests
+            .map(::normalizeSha256)
+            .filter { it.isNotEmpty() }
+            .toSet()
+        if (normalizedInstalled.isEmpty()) return null
+
+        val pinned = normalizeSha256(pinnedSigningCertSha256)
+        return if (pinned in normalizedInstalled) {
+            null
+        } else {
+            FRESH_INSTALL_SIGNING_MIGRATION_MESSAGE
+        }
+    }
 
     fun verifyMetadata(
         metadata: ParsedApkMetadata,
@@ -78,28 +100,55 @@ class ApkUpdateVerifier(
             )
         }
 
-        val expectedCerts = buildSet {
-            if (pinnedSigningCertSha256.isNotBlank()) {
-                add(pinnedSigningCertSha256.uppercase().replace(":", "").trim())
-            } else {
-                addAll(trustedSigningCertSha256Digests.map { it.uppercase().replace(":", "").trim() })
+        val apkCerts = metadata.signingCertSha256Digests
+            .map(::normalizeSha256)
+            .filter { it.isNotEmpty() }
+            .toSet()
+        val installedCerts = trustedSigningCertSha256Digests
+            .map(::normalizeSha256)
+            .filter { it.isNotEmpty() }
+            .toSet()
+
+        if (pinnedSigningCertSha256.isNotBlank()) {
+            val pinned = normalizeSha256(pinnedSigningCertSha256)
+            if (apkCerts.isEmpty() || pinned !in apkCerts) {
+                val retired = normalizeSha256(retiredBetaSigningCertSha256)
+                val reason = if (retired.isNotEmpty() && retired in apkCerts) {
+                    "Downloaded APK uses the retired pre-v1.0.0 beta signing certificate and cannot update Shrey v1.0.0+. Installation refused to protect user data."
+                } else {
+                    "APK signing certificate does not match the trusted Shrey signing identity. Installation refused to protect user data."
+                }
+                return ApkVerificationResult.Rejected(reason)
             }
+
+            checkInstalledSigningCompatibility(installedCerts)?.let { mismatchReason ->
+                return ApkVerificationResult.Rejected(mismatchReason)
+            }
+
+            return ApkVerificationResult.Verified(metadata = metadata, apkSha256 = apkSha256)
         }
 
-        if (expectedCerts.isEmpty()) {
+        if (installedCerts.isEmpty()) {
             return ApkVerificationResult.Rejected(
                 "Unable to verify APK signing identity because no trusted signing certificate is available."
             )
         }
 
-        val apkCerts = metadata.signingCertSha256Digests.map { it.uppercase().replace(":", "").trim() }.toSet()
-        if (apkCerts.isEmpty() || apkCerts.intersect(expectedCerts).isEmpty()) {
+        if (apkCerts.isEmpty() || apkCerts.intersect(installedCerts).isEmpty()) {
             return ApkVerificationResult.Rejected(
                 "APK signing certificate does not match the trusted Shrey signing identity. Installation refused to protect user data."
             )
         }
 
         return ApkVerificationResult.Verified(metadata = metadata, apkSha256 = apkSha256)
+    }
+
+    private fun normalizeSha256(digest: String): String =
+        digest.uppercase().replace(":", "").trim()
+
+    companion object {
+        const val FRESH_INSTALL_SIGNING_MIGRATION_MESSAGE: String =
+            "Shrey v1.0.0+ uses a new permanent production signing identity, so an in-place update from older beta (v0.0.1-beta–v0.0.5-beta) or debug builds is not compatible. Your saved media in Movies, Music, Pictures, and Downloads is preserved — manually uninstall the current app first, then perform a fresh installation of v1.0.0+."
     }
 
     fun verifyApkFile(

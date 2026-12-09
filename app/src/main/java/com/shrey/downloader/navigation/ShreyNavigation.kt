@@ -4,6 +4,9 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -12,13 +15,17 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
@@ -37,6 +44,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -44,6 +52,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -65,6 +75,7 @@ import com.shrey.downloader.core.design.ShreyNavDestination
 import com.shrey.downloader.core.design.ShreyNavigationDock
 import com.shrey.downloader.core.design.ShreyThemeTokens
 import com.shrey.downloader.core.design.rememberShreyGlassBackdropState
+import com.shrey.downloader.core.design.rememberShreyHaptics
 import com.shrey.downloader.core.design.shreyGlassBackdropSource
 import com.shrey.downloader.core.design.shreyStudioCanvas
 import com.shrey.downloader.core.diagnostics.ShreyPerfDebugConfig
@@ -78,9 +89,14 @@ import com.shrey.downloader.feature.home.HomeUiState
 import com.shrey.downloader.feature.home.HomeViewModel
 import com.shrey.downloader.feature.library.LibraryScreen
 import com.shrey.downloader.feature.library.LibraryViewModel
+import com.shrey.downloader.feature.player.AudioPlayerViewModel
+import com.shrey.downloader.feature.player.NowPlayingSheet
+import com.shrey.downloader.feature.player.ShreyMiniPlayerBar
 import com.shrey.downloader.feature.settings.SettingsScreen
 import com.shrey.downloader.feature.settings.SettingsViewModel
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
@@ -128,6 +144,8 @@ fun ShreyAppRoot(
     downloadsViewModel: DownloadsViewModel,
     libraryViewModel: LibraryViewModel,
     settingsViewModel: SettingsViewModel,
+    audioPlayerViewModel: AudioPlayerViewModel? = null,
+    navigationTabRequests: SharedFlow<Int>? = null,
     modifier: Modifier = Modifier
 ) {
     val navController = rememberNavController()
@@ -151,6 +169,25 @@ fun ShreyAppRoot(
             }
             .distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = false)
+
+    // Narrow boolean streams ensure 80ms audio playback ticks never recompose ShreyAppRoot or the dock.
+    val hasActiveAudioTrack by remember(audioPlayerViewModel) {
+        audioPlayerViewModel?.playbackState
+            ?.map { it.hasActiveTrack }
+            ?.distinctUntilChanged()
+            ?: flowOf(false)
+    }.collectAsStateWithLifecycle(initialValue = false)
+
+    val isNowPlayingExpanded by remember(audioPlayerViewModel) {
+        audioPlayerViewModel?.isNowPlayingExpanded ?: flowOf(false)
+    }.collectAsStateWithLifecycle(initialValue = false)
+
+    // Ensure expanded state resets cleanly if playback is cleared externally (e.g. notification or deletion)
+    LaunchedEffect(hasActiveAudioTrack, audioPlayerViewModel) {
+        if (!hasActiveAudioTrack) {
+            audioPlayerViewModel?.closeNowPlaying()
+        }
+    }
 
     val pagerState = rememberPagerState(
         initialPage = TAB_INDEX_HOME,
@@ -178,7 +215,9 @@ fun ShreyAppRoot(
     }
 
     val isKeyboardVisible = WindowInsets.ime.getBottom(density) > 0
-    val showBottomBar = isTopLevelRoute && !isKeyboardVisible && !isInMediaDetail
+    // Keep the refractive glass dock and floating mini-player visible across all top-level tabs
+    // including Home's Video / Playlist / Channel detail views.
+    val showBottomBar = isTopLevelRoute && !isKeyboardVisible
     var measuredBottomBarHeightPx by remember { mutableIntStateOf(0) }
 
     val navigateToTab = remember(pagerState, coroutineScope, reducedMotion, navController, dismissKeyboard) {
@@ -225,6 +264,14 @@ fun ShreyAppRoot(
     LaunchedEffect(homeViewModel) {
         homeViewModel.incomingShareEvents.collect {
             navigateToTab(TAB_INDEX_HOME)
+        }
+    }
+
+    // Route notification taps (e.g., ongoing/completed/failed download notifications) directly to the target tab
+    LaunchedEffect(navigationTabRequests, audioPlayerViewModel) {
+        navigationTabRequests?.collect { targetTab ->
+            audioPlayerViewModel?.closeNowPlaying()
+            navigateToTab(targetTab)
         }
     }
 
@@ -280,17 +327,73 @@ fun ShreyAppRoot(
     }
 
     val palette = ShreyThemeTokens.palette
+    val haptics = rememberShreyHaptics()
     val useGlassDock = ShreyPerfDebugConfig.glassDockEnabled
     val glassBackdropState = rememberShreyGlassBackdropState(enabled = useGlassDock)
+
+    // Single unified expand/minimize driver (0f = minimized mini-player, 1f = full-screen player)
+    val playerExpandProgress = remember { Animatable(0f) }
+    var pendingDismissVelocity by remember { mutableFloatStateOf(0f) }
+    var rootHeightPx by remember { mutableIntStateOf(1) }
+    val dismissVelocityThresholdPx = remember(density) { with(density) { 780.dp.toPx() } }
+
+    val isPlayerInTree by remember {
+        derivedStateOf { playerExpandProgress.value > 0.004f }
+    }
+    val isPlayerFullyOpaque by remember {
+        derivedStateOf { playerExpandProgress.value >= 0.99f }
+    }
+
+    LaunchedEffect(isNowPlayingExpanded, hasActiveAudioTrack, reducedMotion) {
+        val target = if (isNowPlayingExpanded && hasActiveAudioTrack) 1f else 0f
+        if (reducedMotion) {
+            pendingDismissVelocity = 0f
+            playerExpandProgress.snapTo(target)
+        } else if (target == 1f) {
+            pendingDismissVelocity = 0f
+            playerExpandProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(
+                    dampingRatio = 0.88f,
+                    stiffness = 360f
+                )
+            )
+        } else {
+            val initialVel = pendingDismissVelocity
+            pendingDismissVelocity = 0f
+            playerExpandProgress.animateTo(
+                targetValue = 0f,
+                animationSpec = spring(
+                    dampingRatio = 0.95f,
+                    stiffness = 430f
+                ),
+                initialVelocity = initialVel
+            )
+        }
+    }
 
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(palette.backgroundPrimary)
+            .onSizeChanged { size ->
+                if (size.height > 0) {
+                    rootHeightPx = size.height
+                }
+            }
     ) {
         CompositionLocalProvider(LocalShreyGlassBackdrop provides glassBackdropState) {
             Scaffold(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val p = playerExpandProgress.value
+                        if (!reducedMotion && p > 0.004f) {
+                            val sc = 1f - 0.024f * p
+                            scaleX = sc
+                            scaleY = sc
+                        }
+                    },
                 containerColor = Color.Transparent,
                 contentWindowInsets = WindowInsets.navigationBars,
                 bottomBar = {
@@ -309,28 +412,61 @@ fun ShreyAppRoot(
                                 slideOutVertically(ShreyMotion.standardTween(ShreyMotion.FastDurationMs)) { it / 2 }
                         }
                     ) {
-                        ShreyNavigationDock(
-                            destinations = destinations,
-                            selectedIndex = currentPage,
-                            onSelectIndex = navigateToTab,
-                            pagePositionProvider = pagePositionProvider,
-                            modifier = Modifier.onSizeChanged { size ->
-                                if (size.height > 0) {
-                                    measuredBottomBarHeightPx = size.height
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .wrapContentHeight()
+                                .onSizeChanged { size ->
+                                    if (size.height > 0) {
+                                        measuredBottomBarHeightPx = size.height
+                                    }
+                                }
+                        ) {
+                            if (audioPlayerViewModel != null) {
+                                AnimatedVisibility(
+                                    visible = hasActiveAudioTrack,
+                                    enter = if (reducedMotion) {
+                                        EnterTransition.None
+                                    } else {
+                                        fadeIn(ShreyMotion.standardTween(ShreyMotion.FastDurationMs)) +
+                                            slideInVertically(ShreyMotion.standardTween(ShreyMotion.MediumDurationMs)) { it / 2 }
+                                    },
+                                    exit = if (reducedMotion) {
+                                        ExitTransition.None
+                                    } else {
+                                        fadeOut(ShreyMotion.standardTween(ShreyMotion.FastDurationMs)) +
+                                            slideOutVertically(ShreyMotion.standardTween(ShreyMotion.FastDurationMs)) { it / 2 }
+                                    }
+                                ) {
+                                    ShreyMiniPlayerHost(
+                                        viewModel = audioPlayerViewModel,
+                                        modifier = Modifier.graphicsLayer {
+                                            val p = playerExpandProgress.value
+                                            alpha = (1f - (p / 0.28f)).coerceIn(0f, 1f)
+                                        }
+                                    )
                                 }
                             }
-                        )
+                            ShreyNavigationDock(
+                                destinations = destinations,
+                                selectedIndex = currentPage,
+                                onSelectIndex = navigateToTab,
+                                pagePositionProvider = pagePositionProvider
+                            )
+                        }
                     }
                 }
             ) { innerPadding ->
                 val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
                 val measuredBottomBarHeight = with(density) { measuredBottomBarHeightPx.toDp() }
                 val scaffoldBottom = innerPadding.calculateBottomPadding()
+                val minCombinedBarHeight = ShreyBottomBarDefaults.MinBarHeight +
+                    if (hasActiveAudioTrack) 68.dp else 0.dp
                 val resolvedBottomPadding = if (showBottomBar) {
                     maxOf(
                         scaffoldBottom,
                         measuredBottomBarHeight,
-                        ShreyBottomBarDefaults.MinBarHeight + navBarBottom
+                        minCombinedBarHeight + navBarBottom
                     )
                 } else {
                     maxOf(scaffoldBottom, navBarBottom)
@@ -338,9 +474,10 @@ fun ShreyAppRoot(
                 val effectiveBottomPadding = remember(resolvedBottomPadding) {
                     PaddingValues(bottom = resolvedBottomPadding)
                 }
-                val dockStripHeightPx = remember(resolvedBottomPadding, density) {
+                val dockStripHeightPx = remember(resolvedBottomPadding, hasActiveAudioTrack, density) {
                     with(density) {
-                        maxOf(resolvedBottomPadding + 24.dp, 116.dp).roundToPx()
+                        val minStrip = if (hasActiveAudioTrack) 204.dp else 116.dp
+                        maxOf(resolvedBottomPadding + 28.dp, minStrip).roundToPx()
                     }
                 }
 
@@ -350,7 +487,7 @@ fun ShreyAppRoot(
                             .fillMaxSize()
                             .shreyGlassBackdropSource(
                                 state = glassBackdropState,
-                                active = useGlassDock && showBottomBar,
+                                active = useGlassDock && showBottomBar && !(hasActiveAudioTrack && isPlayerFullyOpaque),
                                 stripHeightPx = dockStripHeightPx
                             )
                             .shreyStudioCanvas(palette)
@@ -422,11 +559,13 @@ fun ShreyAppRoot(
 
                                     TAB_INDEX_DOWNLOADS -> DownloadsScreen(
                                         viewModel = downloadsViewModel,
+                                        audioPlayerViewModel = audioPlayerViewModel,
                                         onGoHome = { navigateToTab(TAB_INDEX_HOME) }
                                     )
 
                                     TAB_INDEX_LIBRARY -> LibraryScreen(
                                         viewModel = libraryViewModel,
+                                        audioPlayerViewModel = audioPlayerViewModel,
                                         onGoHome = { navigateToTab(TAB_INDEX_HOME) }
                                     )
 
@@ -451,5 +590,126 @@ fun ShreyAppRoot(
                 }
             }
         }
+
+        val shouldMountPlayer = audioPlayerViewModel != null &&
+            hasActiveAudioTrack &&
+            (isNowPlayingExpanded || isPlayerInTree)
+
+        if (shouldMountPlayer && audioPlayerViewModel != null) {
+            // Subtle spatial dim behind the player as it expands/minimizes
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        alpha = (playerExpandProgress.value * 0.42f).coerceIn(0f, 0.42f)
+                    }
+                    .background(Color.Black)
+            )
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val p = playerExpandProgress.value.coerceIn(0f, 1f)
+                        val inv = 1f - p
+                        val h = rootHeightPx.toFloat().coerceAtLeast(1f)
+                        translationY = inv * h * 0.86f
+                        val sc = 0.92f + 0.08f * p
+                        scaleX = sc
+                        scaleY = sc
+                        transformOrigin = TransformOrigin(0.5f, 0.88f)
+                        alpha = (p / 0.22f).coerceIn(0f, 1f)
+                        if (inv > 0.004f) {
+                            val cornerPx = (inv * 32f).dp.toPx()
+                            shape = RoundedCornerShape(cornerPx)
+                            clip = true
+                        } else {
+                            clip = false
+                        }
+                    }
+            ) {
+                ShreyNowPlayingHost(
+                    viewModel = audioPlayerViewModel,
+                    isBackEnabled = isNowPlayingExpanded,
+                    onMinimizeDragStart = {
+                        coroutineScope.launch { playerExpandProgress.stop() }
+                    },
+                    onMinimizeDragDelta = { deltaPx, sheetHeightPx ->
+                        val effectiveH = maxOf(sheetHeightPx, rootHeightPx.toFloat(), 1f)
+                        val next = (playerExpandProgress.value - (deltaPx / effectiveH)).coerceIn(0f, 1f)
+                        coroutineScope.launch { playerExpandProgress.snapTo(next) }
+                    },
+                    onMinimizeDragStopped = { velocityPxPerSec, sheetHeightPx ->
+                        val effectiveH = maxOf(sheetHeightPx, rootHeightPx.toFloat(), 1f)
+                        val draggedDownFrac = 1f - playerExpandProgress.value
+                        val shouldDismiss = draggedDownFrac > 0.22f ||
+                            (velocityPxPerSec > dismissVelocityThresholdPx && draggedDownFrac > 0.03f)
+                        if (shouldDismiss) {
+                            haptics.tap()
+                            pendingDismissVelocity = (-velocityPxPerSec / effectiveH).coerceIn(-6.5f, 0f)
+                            audioPlayerViewModel.closeNowPlaying()
+                        } else {
+                            coroutineScope.launch {
+                                if (reducedMotion) {
+                                    playerExpandProgress.snapTo(1f)
+                                } else {
+                                    playerExpandProgress.animateTo(
+                                        targetValue = 1f,
+                                        animationSpec = spring(
+                                            dampingRatio = 0.86f,
+                                            stiffness = 420f
+                                        ),
+                                        initialVelocity = (-velocityPxPerSec / effectiveH).coerceIn(0f, 4f)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                )
+            }
+        }
     }
+}
+
+@Composable
+private fun ShreyMiniPlayerHost(
+    viewModel: AudioPlayerViewModel,
+    modifier: Modifier = Modifier
+) {
+    ShreyMiniPlayerBar(
+        playbackStateFlow = viewModel.playbackState,
+        onExpand = viewModel::openNowPlaying,
+        onTogglePlayPause = viewModel::togglePlayPause,
+        onSkipNext = viewModel::skipNext,
+        onSkipPrevious = viewModel::skipPrevious,
+        modifier = modifier
+    )
+}
+
+@Composable
+private fun ShreyNowPlayingHost(
+    viewModel: AudioPlayerViewModel,
+    isBackEnabled: Boolean,
+    onMinimizeDragStart: () -> Unit,
+    onMinimizeDragDelta: (deltaPx: Float, sheetHeightPx: Float) -> Unit,
+    onMinimizeDragStopped: (velocityPxPerSec: Float, sheetHeightPx: Float) -> Unit
+) {
+    NowPlayingSheet(
+        playbackStateFlow = viewModel.playbackState,
+        onCollapse = viewModel::closeNowPlaying,
+        onTogglePlayPause = viewModel::togglePlayPause,
+        onSkipNext = viewModel::skipNext,
+        onSkipPrevious = viewModel::skipPrevious,
+        onSeekTo = viewModel::seekTo,
+        onToggleRepeat = viewModel::toggleRepeatMode,
+        onToggleShuffle = viewModel::toggleShuffle,
+        onPlayQueueIndex = viewModel::playQueueIndex,
+        onRemoveFromQueue = viewModel::removeFromQueue,
+        onClearQueue = viewModel::clearQueue,
+        onDismissError = viewModel::dismissError,
+        isBackEnabled = isBackEnabled,
+        onMinimizeDragStart = onMinimizeDragStart,
+        onMinimizeDragDelta = onMinimizeDragDelta,
+        onMinimizeDragStopped = onMinimizeDragStopped
+    )
 }

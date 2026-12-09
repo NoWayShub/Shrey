@@ -216,6 +216,20 @@ class UpdateManager(
         val apkUrl = currentApp.apkDownloadUrl
             ?: return Result.failure(IllegalStateException("No APK asset URL available for this release."))
 
+        apkVerifier.checkInstalledSigningCompatibility(context)?.let { mismatchReason ->
+            _snapshot.value = _snapshot.value.copy(
+                app = currentApp.copy(
+                    isDownloadingApk = false,
+                    apkDownloadProgress = null,
+                    verifiedApkUri = null,
+                    verificationStatusMessage = null,
+                    verificationError = mismatchReason,
+                    requiresFreshInstallForSigningChange = true
+                )
+            )
+            return Result.failure(SecurityException(mismatchReason))
+        }
+
         if (!apkDownloadInProgress.compareAndSet(false, true)) {
             return Result.failure(IllegalStateException("An APK download is already in progress."))
         }
@@ -391,18 +405,31 @@ class UpdateManager(
         val apkAssets = assets.filter { it.name.endsWith(".apk", ignoreCase = true) }
         if (apkAssets.isEmpty()) return null
 
-        var abiSpecificMatch: GitHubReleaseAsset? = null
+        val preferredAbiOrder = if (deviceSupportedAbis.isNotEmpty()) {
+            deviceSupportedAbis.toList()
+        } else {
+            PREFERRED_ABI_FALLBACK_ORDER
+        }
+
+        var bestAbiSpecificMatch: GitHubReleaseAsset? = null
+        var bestAbiRank = Int.MAX_VALUE
         var universalMatch: GitHubReleaseAsset? = null
 
         for (asset in apkAssets) {
             val abisInName = extractAbiTokens(asset.name)
             if (abisInName.isEmpty()) {
                 if (universalMatch == null) universalMatch = asset
-            } else if (deviceSupportedAbis.isEmpty() || abisInName.any { it in deviceSupportedAbis }) {
-                if (abiSpecificMatch == null) abiSpecificMatch = asset
+            } else {
+                val matchedRank = abisInName
+                    .mapNotNull { abi -> preferredAbiOrder.indexOf(abi).takeIf { it >= 0 } }
+                    .minOrNull()
+                if (matchedRank != null && matchedRank < bestAbiRank) {
+                    bestAbiRank = matchedRank
+                    bestAbiSpecificMatch = asset
+                }
             }
         }
-        return abiSpecificMatch ?: universalMatch
+        return bestAbiSpecificMatch ?: universalMatch
     }
 
     private fun extractAbiTokens(fileName: String): Set<String> {
@@ -538,6 +565,12 @@ class UpdateManager(
                 installedVersionCode = installedAppVersionCode
             )
 
+        val signingMigrationNotice = if (appNewer) {
+            apkVerifier.checkInstalledSigningCompatibility(context)
+        } else {
+            null
+        }
+
         val effectiveState = when {
             preserveChecking -> UpdateCheckState.CHECKING
             isFailed -> UpdateCheckState.FAILED
@@ -596,12 +629,14 @@ class UpdateManager(
                 apkDownloadProgress = previous.app.apkDownloadProgress,
                 verifiedApkUri = previous.app.verifiedApkUri,
                 verificationStatusMessage = previous.app.verificationStatusMessage,
-                verificationError = previous.app.verificationError
+                verificationError = signingMigrationNotice ?: previous.app.verificationError,
+                requiresFreshInstallForSigningChange = signingMigrationNotice != null
             )
         )
     }
 
     companion object {
         const val DEFAULT_COOLDOWN_MILLIS = 15L * 60L * 1000L // 15 minutes for automatic/error-triggered checks
+        private val PREFERRED_ABI_FALLBACK_ORDER = listOf("arm64-v8a", "x86_64", "armeabi-v7a", "x86")
     }
 }

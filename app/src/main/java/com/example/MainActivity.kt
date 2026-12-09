@@ -24,20 +24,26 @@ import com.shrey.downloader.domain.model.ThemeMode
 import com.shrey.downloader.feature.downloads.DownloadsViewModel
 import com.shrey.downloader.feature.home.HomeViewModel
 import com.shrey.downloader.feature.library.LibraryViewModel
+import com.shrey.downloader.feature.player.AudioPlayerViewModel
 import com.shrey.downloader.feature.settings.SettingsViewModel
 import com.shrey.downloader.navigation.ShreyAppRoot
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
-    private companion object {
-        const val LIGHT_WINDOW_BG = 0xFFF6F6F4.toInt()
-        const val DARK_WINDOW_BG = 0xFF0A0B0D.toInt()
+    companion object {
+        const val EXTRA_OPEN_TAB = "com.shrey.downloader.extra.OPEN_TAB"
+        private const val LIGHT_WINDOW_BG = 0xFFF6F6F4.toInt()
+        private const val DARK_WINDOW_BG = 0xFF0A0B0D.toInt()
     }
 
     private val appContainer by lazy { (application as ShreyApplication).container }
+    private val _navigationTabRequests = MutableSharedFlow<Int>(replay = 1, extraBufferCapacity = 2)
+    private val navigationTabRequests = _navigationTabRequests.asSharedFlow()
     private var perfMonitorHandle: ShreyPerfMonitor.ActivityHandle? = null
     private var lastAppliedDarkWindow: Boolean? = null
 
@@ -78,6 +84,12 @@ class MainActivity : ComponentActivity() {
         )
     }
 
+    private val audioPlayerViewModel: AudioPlayerViewModel by viewModels {
+        AudioPlayerViewModel.Factory(
+            controller = appContainer.audioPlayerController
+        )
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -95,7 +107,7 @@ class MainActivity : ComponentActivity() {
         }
 
         if (savedInstanceState == null) {
-            handleIncomingShareIntent(intent)
+            handleIncomingIntent(intent)
         }
 
         // Hold the native splash / first frame via OnPreDrawListener until DataStore emits the
@@ -149,7 +161,9 @@ class MainActivity : ComponentActivity() {
                     homeViewModel = homeViewModel,
                     downloadsViewModel = downloadsViewModel,
                     libraryViewModel = libraryViewModel,
-                    settingsViewModel = settingsViewModel
+                    settingsViewModel = settingsViewModel,
+                    audioPlayerViewModel = audioPlayerViewModel,
+                    navigationTabRequests = navigationTabRequests
                 )
             }
         }
@@ -164,7 +178,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleIncomingShareIntent(intent)
+        handleIncomingIntent(intent)
     }
 
     private fun isSystemNightMode(): Boolean {
@@ -195,8 +209,14 @@ class MainActivity : ComponentActivity() {
         )
     }
 
-    private fun handleIncomingShareIntent(intent: Intent?) {
-        if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        val requestedTab = intent.getIntExtra(EXTRA_OPEN_TAB, -1)
+        if (requestedTab >= 0) {
+            intent.removeExtra(EXTRA_OPEN_TAB)
+            _navigationTabRequests.tryEmit(requestedTab)
+        }
+        if (intent.action == Intent.ACTION_SEND && intent.type == "text/plain") {
             val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
             if (!sharedText.isNullOrBlank()) {
                 homeViewModel.onSharedTextReceived(sharedText)

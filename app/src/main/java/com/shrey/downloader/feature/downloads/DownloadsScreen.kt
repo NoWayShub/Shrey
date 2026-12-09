@@ -76,6 +76,7 @@ import com.shrey.downloader.core.utilities.Formatters
 import com.shrey.downloader.domain.model.BatchItem
 import com.shrey.downloader.domain.model.DownloadItem
 import com.shrey.downloader.domain.model.DownloadStage
+import com.shrey.downloader.feature.player.AudioPlayerViewModel
 import com.shrey.downloader.navigation.LocalShreyBottomBarPadding
 import com.shrey.downloader.navigation.rememberShreyBottomScrollClearance
 import kotlin.math.roundToInt
@@ -83,6 +84,7 @@ import kotlin.math.roundToInt
 @Composable
 fun DownloadsScreen(
     viewModel: DownloadsViewModel,
+    audioPlayerViewModel: AudioPlayerViewModel? = null,
     onGoHome: () -> Unit = {},
     contentBottomPadding: PaddingValues? = null,
     modifier: Modifier = Modifier
@@ -134,11 +136,23 @@ fun DownloadsScreen(
         onRetry = viewModel::retryDownload,
         onRemoveHistory = viewModel::removeFromHistory,
         onClearHistory = viewModel::clearHistory,
-        onDeleteFile = viewModel::deleteFileAndHistory,
+        onDeleteFile = { id ->
+            audioPlayerViewModel?.onDownloadDeleted(id)
+            viewModel.deleteFileAndHistory(id)
+        },
         onOpenFile = { item ->
             val uri = item.destinationUri
             if (uri.isNullOrBlank()) {
                 Toast.makeText(context, "File is no longer available", Toast.LENGTH_SHORT).show()
+            } else if (item.isAudioMedia && audioPlayerViewModel != null) {
+                val audioContext = state.completed.filter { it.isAudioMedia }
+                if (!audioPlayerViewModel.playAudioDownload(item, audioContext)) {
+                    runCatching {
+                        context.startActivity(viewModel.storagePublisher.buildOpenIntent(uri, item.mimeType))
+                    }.onFailure {
+                        Toast.makeText(context, "No installed app can open this file", Toast.LENGTH_SHORT).show()
+                    }
+                }
             } else {
                 runCatching {
                     context.startActivity(viewModel.storagePublisher.buildOpenIntent(uri, item.mimeType))
@@ -173,6 +187,10 @@ fun DownloadsScreen(
             val uri = item.destinationUri
             if (uri.isNullOrBlank()) {
                 Toast.makeText(context, "File is no longer available", Toast.LENGTH_SHORT).show()
+            } else if (item.mimeType?.startsWith("audio/", ignoreCase = true) == true &&
+                audioPlayerViewModel?.playAudioBatchItem(item) == true
+            ) {
+                Unit
             } else {
                 runCatching {
                     context.startActivity(viewModel.storagePublisher.buildOpenIntent(uri, item.mimeType))

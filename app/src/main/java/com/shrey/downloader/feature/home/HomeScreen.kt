@@ -266,7 +266,8 @@ fun HomeScreenContent(
                         onBack = onDismissDetail,
                         onSubtitleModeSelected = onSubtitleModeSelected,
                         onToggleSubtitleLanguage = onToggleSubtitleLanguage,
-                        onClearAllSubtitles = onClearAllSubtitles
+                        onClearAllSubtitles = onClearAllSubtitles,
+                        contentBottomPadding = contentBottomPadding
                     )
                 }
 
@@ -282,7 +283,8 @@ fun HomeScreenContent(
                         onWifiOnlyChanged = onBulkWifiOnlyChanged,
                         onStartPlaylistDownload = onStartPlaylistBatch,
                         onOpenDownloads = onOpenDownloads,
-                        onBack = onDismissDetail
+                        onBack = onDismissDetail,
+                        contentBottomPadding = contentBottomPadding
                     )
                 }
 
@@ -305,7 +307,8 @@ fun HomeScreenContent(
                         onSelectAllChannel = onSelectAllChannel,
                         onDeselectAllChannel = onDeselectAllChannel,
                         onStartSelectedChannel = onStartSelectedChannel,
-                        onRequestDownloadAll = onRequestChannelDownloadAll
+                        onRequestDownloadAll = onRequestChannelDownloadAll,
+                        contentBottomPadding = contentBottomPadding
                     )
                 }
 

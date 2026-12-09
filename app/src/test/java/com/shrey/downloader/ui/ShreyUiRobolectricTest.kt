@@ -588,6 +588,61 @@ class ShreyUiRobolectricTest {
     }
 
     @Test
+    fun `settings updates card blocks in-place update CTA and guides to fresh installation when signing key changed`() {
+        var openedReleaseUrl: String? = null
+        val migrationSnapshot = com.shrey.downloader.core.update.UpdateSnapshot(
+            checkState = com.shrey.downloader.core.update.UpdateCheckState.UPDATE_AVAILABLE,
+            lastCheckedAtMillis = 1_750_000_000_000L,
+            engine = com.shrey.downloader.core.update.EngineUpdateStatus(
+                installedVersion = "2026.11.23",
+                lastKnownGoodVersion = "2026.11.23",
+                installedEjsVersion = "0.9.0",
+                installedPythonVersion = "3.12.11",
+                installedQuickJsVersion = "2025-04-26"
+            ),
+            app = com.shrey.downloader.core.update.AppUpdateStatus(
+                installedVersionName = "0.0.5-beta",
+                installedVersionCode = 5L,
+                latestVersionName = "1.0.0",
+                latestVersionCode = 6L,
+                latestTagName = "v1.0.0",
+                updateAvailable = true,
+                releaseNotes = "Requires a fresh installation due to a new production signing key.",
+                releasePageUrl = "https://github.com/NoWayShub/Shrey/releases/tag/v1.0.0",
+                apkDownloadUrl = "https://github.com/NoWayShub/Shrey/releases/download/v1.0.0/Shrey-v1.0.0.apk",
+                apkFileName = "Shrey-v1.0.0.apk",
+                apkSizeBytes = 250_000_000L,
+                verificationError = com.shrey.downloader.core.update.ApkUpdateVerifier.FRESH_INSTALL_SIGNING_MIGRATION_MESSAGE,
+                requiresFreshInstallForSigningChange = true
+            )
+        )
+
+        composeRule.setContent {
+            ShreyTheme {
+                com.shrey.downloader.feature.settings.SettingsUpdatesCard(
+                    snapshot = migrationSnapshot,
+                    onCheckNow = {},
+                    onDownloadAppApk = {},
+                    onOpenReleasePage = { openedReleaseUrl = it },
+                    onOpenVerifiedApk = {},
+                    onAutoCheckChanged = {},
+                    onNotifyOnUpdatesChanged = {},
+                    onChannelSelected = {}
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("fresh installation", substring = true, ignoreCase = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("updates_open_release_for_fresh_install_button").assertIsDisplayed()
+        composeRule.onAllNodesWithText("Download Update").assertCountEquals(0)
+        composeRule.onAllNodesWithText("Install Update").assertCountEquals(0)
+
+        composeRule.onNodeWithTag("updates_open_release_for_fresh_install_button").performClick()
+        assertEquals("https://github.com/NoWayShub/Shrey/releases/tag/v1.0.0", openedReleaseUrl)
+    }
+
+    @Test
     fun `floating navigation dock never overlaps bottom home media preview controls`() {
         val destinations = listOf(
             ShreyNavDestination("home", "Home", Icons.Outlined.Home, Icons.Filled.Home),
