@@ -711,7 +711,12 @@ class ChannelAutoDiscoveryTest {
         helper.close()
 
         val migratedRoom = Room.databaseBuilder(context, ShreyDatabase::class.java, dbName)
-            .addMigrations(ShreyDatabase.MIGRATION_1_2, ShreyDatabase.MIGRATION_2_3, ShreyDatabase.MIGRATION_3_4)
+            .addMigrations(
+                ShreyDatabase.MIGRATION_1_2,
+                ShreyDatabase.MIGRATION_2_3,
+                ShreyDatabase.MIGRATION_3_4,
+                ShreyDatabase.MIGRATION_4_5
+            )
             .allowMainThreadQueries()
             .build()
 
