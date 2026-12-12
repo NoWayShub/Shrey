@@ -2,6 +2,7 @@ package com.shrey.downloader.data.repository
 
 import android.content.Context
 import androidx.room.Room
+import androidx.room.RoomDatabase
 import androidx.test.core.app.ApplicationProvider
 import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
@@ -184,6 +185,7 @@ class DownloadRepositoryRobolectricTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val dbName = "shrey_migration_3_4_test.db"
         context.deleteDatabase(dbName)
+        context.getDatabasePath(dbName).parentFile?.mkdirs()
 
         val config = SupportSQLiteOpenHelper.Configuration.builder(context)
             .name(dbName)
@@ -280,6 +282,7 @@ class DownloadRepositoryRobolectricTest {
         helper.close()
 
         val migrated = Room.databaseBuilder(context, ShreyDatabase::class.java, dbName)
+            .setJournalMode(RoomDatabase.JournalMode.TRUNCATE)
             .addMigrations(
                 ShreyDatabase.MIGRATION_1_2,
                 ShreyDatabase.MIGRATION_2_3,
@@ -300,6 +303,7 @@ class DownloadRepositoryRobolectricTest {
         } finally {
             migrated.close()
             context.deleteDatabase(dbName)
+        context.getDatabasePath(dbName).parentFile?.mkdirs()
         }
     }
 }

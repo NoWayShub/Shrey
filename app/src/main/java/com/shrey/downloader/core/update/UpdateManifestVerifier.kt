@@ -41,18 +41,12 @@ object UpdateTrustConfig {
     const val MAINTAINER_MANIFEST_PUBLIC_KEY_SPKI_BASE64: String = ""
 
     /**
-     * Pinned permanent production APK signing certificate SHA-256 hex digest (uppercase, no colons)
-     * for Shrey v1.0.0+. Enforced strictly by [ApkUpdateVerifier].
+     * Pinned production APK signing certificate SHA-256 hex digest (uppercase, no colons).
+     * ApkUpdateVerifier strictly pins update verification to this signing identity so a
+     * mismatched signer can never overwrite an installation.
      */
     const val PINNED_RELEASE_SIGNING_CERT_SHA256: String =
-        "8879A799D63A6B7A98296740FF2ABD9E482C7EE25EC1D721AF0E073352C9E57C"
-
-    /**
-     * Retired signing certificate SHA-256 used for pre-release beta builds (v0.0.1-beta–v0.0.5-beta).
-     * Never trusted for v1.0.0+ updates; kept solely to provide clear fresh-install migration guidance.
-     */
-    const val RETIRED_BETA_SIGNING_CERT_SHA256: String =
-        "8B48B0775B9DB0F0B1D9C6B650720416F5BF0258F4408A28740C501CDD15E790"
+        "8CA1E477E490FB4C15387687162333D6E2C252A249549A2FE0B0704290917161"
 
     val ALLOWED_ENGINE_HOSTS: Set<String> = setOf(
         "github.com",

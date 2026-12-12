@@ -216,20 +216,6 @@ class UpdateManager(
         val apkUrl = currentApp.apkDownloadUrl
             ?: return Result.failure(IllegalStateException("No APK asset URL available for this release."))
 
-        apkVerifier.checkInstalledSigningCompatibility(context)?.let { mismatchReason ->
-            _snapshot.value = _snapshot.value.copy(
-                app = currentApp.copy(
-                    isDownloadingApk = false,
-                    apkDownloadProgress = null,
-                    verifiedApkUri = null,
-                    verificationStatusMessage = null,
-                    verificationError = mismatchReason,
-                    requiresFreshInstallForSigningChange = true
-                )
-            )
-            return Result.failure(SecurityException(mismatchReason))
-        }
-
         if (!apkDownloadInProgress.compareAndSet(false, true)) {
             return Result.failure(IllegalStateException("An APK download is already in progress."))
         }
@@ -565,12 +551,6 @@ class UpdateManager(
                 installedVersionCode = installedAppVersionCode
             )
 
-        val signingMigrationNotice = if (appNewer) {
-            apkVerifier.checkInstalledSigningCompatibility(context)
-        } else {
-            null
-        }
-
         val effectiveState = when {
             preserveChecking -> UpdateCheckState.CHECKING
             isFailed -> UpdateCheckState.FAILED
@@ -629,8 +609,7 @@ class UpdateManager(
                 apkDownloadProgress = previous.app.apkDownloadProgress,
                 verifiedApkUri = previous.app.verifiedApkUri,
                 verificationStatusMessage = previous.app.verificationStatusMessage,
-                verificationError = signingMigrationNotice ?: previous.app.verificationError,
-                requiresFreshInstallForSigningChange = signingMigrationNotice != null
+                verificationError = previous.app.verificationError
             )
         )
     }

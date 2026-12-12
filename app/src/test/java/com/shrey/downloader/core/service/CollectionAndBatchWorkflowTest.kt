@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import androidx.room.Room
+import androidx.room.RoomDatabase
 import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
 import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
@@ -398,6 +399,7 @@ class CollectionAndBatchWorkflowTest {
     @Test
     fun `room migration 1 to 2 preserves existing single video rows and creates batch tables`() {
         val dbName = "migration_test_${System.nanoTime()}.db"
+        context.getDatabasePath(dbName).parentFile?.mkdirs()
         val config = SupportSQLiteOpenHelper.Configuration.builder(context)
             .name(dbName)
             .callback(object : SupportSQLiteOpenHelper.Callback(1) {
@@ -462,6 +464,7 @@ class CollectionAndBatchWorkflowTest {
         helper.close()
 
         val migratedRoom = Room.databaseBuilder(context, ShreyDatabase::class.java, dbName)
+            .setJournalMode(RoomDatabase.JournalMode.TRUNCATE)
             .addMigrations(
                 ShreyDatabase.MIGRATION_1_2,
                 ShreyDatabase.MIGRATION_2_3,
