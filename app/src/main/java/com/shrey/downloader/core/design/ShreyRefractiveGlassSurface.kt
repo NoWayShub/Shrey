@@ -4,10 +4,10 @@ import android.graphics.RenderEffect as AndroidRenderEffect
 import android.graphics.RuntimeShader
 import android.graphics.Shader as AndroidShader
 import android.os.Build
+import android.os.SystemClock
 import androidx.annotation.RequiresApi
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -18,13 +18,14 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.RenderEffect
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.Shape
@@ -72,7 +73,13 @@ enum class ShreyGlassSurfaceRole {
     FILTER_TRACK,
 
     /** Sliding active-selection capsule inside glass tracks (stronger crystal bevel & specular rim). */
-    CAPSULE
+    CAPSULE,
+
+    /** Standalone circular or pill glass controls (video transport, utility pills, icon buttons). */
+    CONTROL,
+
+    /** Floating rounded glass menus, sheets, and overlay panels with balanced legibility. */
+    PANEL
 }
 
 /**
@@ -90,16 +97,31 @@ internal const val BACKDROP_DOWNSAMPLE_SCALE: Float = 0.5f
 internal var isCapturingDockStrip: Boolean = false
 
 /**
- * Holds the GPU-backed [GraphicsLayer] display list recorded strictly from the narrow bottom
- * screen strip behind the floating navigation dock.
+ * Region captured by [shreyGlassBackdropSource].
  *
- * Uses plain primitive fields + direct [DrawModifierNode.invalidateDraw] callback instead of
+ * - [BOTTOM_STRIP]: Captures only the narrow bottom strip behind the navigation dock (ultra-low
+ *   fill-rate during normal scrolling).
+ * - [FULL_VIEWPORT]: Captures the full viewport at [BACKDROP_DOWNSAMPLE_SCALE] when floating
+ *   controls, menus, sheets, or localized top/bottom video frost strips are actively visible.
+ */
+enum class ShreyBackdropCaptureMode {
+    BOTTOM_STRIP,
+    FULL_VIEWPORT
+}
+
+/**
+ * Holds the GPU-backed [GraphicsLayer] display list recorded from the screen or hardware
+ * [android.view.TextureView] video content behind Shrey's refractive glass surfaces.
+ *
+ * Uses plain primitive fields + direct [DrawModifierNode.invalidateDraw] callbacks instead of
  * Compose Snapshot `MutableState` so draw-phase backdrop updates never trigger Snapshot
  * notifications, Recomposer wakeups, or recompositions.
  */
 @Stable
 class ShreyGlassBackdropState(
-    val graphicsLayer: GraphicsLayer
+    val graphicsLayer: GraphicsLayer,
+    val overlayGraphicsLayer: GraphicsLayer,
+    initialContentReady: Boolean = true
 ) {
     internal var hostOriginX: Float = 0f
     internal var hostOriginY: Float = 0f
@@ -108,21 +130,102 @@ class ShreyGlassBackdropState(
     internal var isRecorded: Boolean = false
 
     /**
+     * Separate full-viewport backdrop metadata used when a [ShreyBackdropCaptureMode.BOTTOM_STRIP]
+     * host opens a floating [ShreyGlassSurfaceRole.PANEL] menu. Keeping this isolated from
+     * [graphicsLayer] ensures opening or closing a 3-dot dropdown NEVER resizes or shifts the
+     * bottom navigation dock's `GraphicsLayer` (zero dock or menu flicker).
+     */
+    internal var useDedicatedOverlayLayer: Boolean = false
+    internal var overlayBackdropScale: Float = BACKDROP_DOWNSAMPLE_SCALE
+    internal var isOverlayRecorded: Boolean = false
+
+    /**
+     * For UI screens this is `true` from frame 0. For live video surfaces (`TextureView`), starts
+     * `false` until the first decoded video frame arrives so controls render a visually matched
+     * frosted glass tone instead of sampling a blank/transparent uninitialized texture.
+     */
+    internal var hasContentFrame: Boolean = initialContentReady
+
+    /**
      * Set to `true` while the user is actively dragging the dock's sliding glass capsule so
      * static screen content behind the dock is not redundantly re-captured mid-drag.
      */
     var pauseCapture: Boolean = false
 
     private val sliceInvalidators = mutableListOf<() -> Unit>()
+    private val overlaySliceInvalidators = mutableListOf<() -> Unit>()
+    private var sourceInvalidator: (() -> Unit)? = null
+    private var overlaySourceInvalidator: (() -> Unit)? = null
+    private var lastThrottledCaptureMs: Long = 0L
 
-    internal fun registerSliceInvalidator(invalidator: () -> Unit) {
-        if (sliceInvalidators.none { it === invalidator }) {
-            sliceInvalidators.add(invalidator)
+    internal fun registerSourceInvalidator(
+        primaryInvalidator: () -> Unit,
+        overlayInvalidator: () -> Unit
+    ) {
+        sourceInvalidator = primaryInvalidator
+        overlaySourceInvalidator = overlayInvalidator
+    }
+
+    internal fun unregisterSourceInvalidator(primaryInvalidator: () -> Unit) {
+        if (sourceInvalidator === primaryInvalidator) {
+            sourceInvalidator = null
+            overlaySourceInvalidator = null
         }
     }
 
-    internal fun unregisterSliceInvalidator(invalidator: () -> Unit) {
-        sliceInvalidators.removeAll { it === invalidator }
+    /**
+     * Marks whether the underlying content source (e.g. video `TextureView`) has produced its
+     * first valid frame. Notifies glass slices without triggering Compose recomposition.
+     */
+    fun setContentFrameReady(ready: Boolean) {
+        if (hasContentFrame != ready) {
+            hasContentFrame = ready
+            notifyBackdropUpdated()
+        }
+    }
+
+    /**
+     * Requests the attached [shreyGlassBackdropSource] node to re-record the live backdrop
+     * without triggering any Compose recomposition.
+     *
+     * When [force] is `false` (e.g., continuous 60fps video frame callbacks), updates are
+     * throttled to ~30fps (`>= 32ms`) to keep GPU blur overhead low while controls are visible.
+     */
+    fun requestRecapture(force: Boolean = false) {
+        val invalidator = sourceInvalidator ?: return
+        val now = SystemClock.uptimeMillis()
+        if (!force && (now - lastThrottledCaptureMs) < 32L) {
+            return
+        }
+        lastThrottledCaptureMs = now
+        invalidator.invoke()
+    }
+
+    /**
+     * Requests a fresh full-viewport snapshot for the dedicated overlay layer (used when a
+     * same-window 3-dot dropdown opens over a scrolling UI screen) without disturbing the dock's
+     * bottom-strip layer.
+     */
+    fun requestOverlaySnapshot() {
+        overlaySourceInvalidator?.invoke()
+    }
+
+    internal fun registerSliceInvalidator(
+        invalidator: () -> Unit,
+        forOverlayLayer: Boolean = false
+    ) {
+        val target = if (forOverlayLayer) overlaySliceInvalidators else sliceInvalidators
+        if (target.none { it === invalidator }) {
+            target.add(invalidator)
+        }
+    }
+
+    internal fun unregisterSliceInvalidator(
+        invalidator: () -> Unit,
+        forOverlayLayer: Boolean = false
+    ) {
+        val target = if (forOverlayLayer) overlaySliceInvalidators else sliceInvalidators
+        target.removeAll { it === invalidator }
     }
 
     internal fun notifyBackdropUpdated() {
@@ -130,41 +233,65 @@ class ShreyGlassBackdropState(
             sliceInvalidators[i].invoke()
         }
     }
+
+    internal fun notifyOverlayBackdropUpdated() {
+        for (i in 0 until overlaySliceInvalidators.size) {
+            overlaySliceInvalidators[i].invoke()
+        }
+    }
 }
 
 val LocalShreyGlassBackdrop = staticCompositionLocalOf<ShreyGlassBackdropState?> { null }
 
 /**
- * Remembers a [ShreyGlassBackdropState] when the glass dock experiment is enabled and the
- * device supports RenderEffect-backed backdrop layers (Android 12+ / API 31+ with HW acceleration).
+ * Remembers a [ShreyGlassBackdropState] when enabled and the device supports RenderEffect-backed
+ * backdrop layers (Android 12+ / API 31+ with hardware acceleration).
  */
 @Composable
 fun rememberShreyGlassBackdropState(
-    enabled: Boolean = ENABLE_EXPERIMENTAL_GLASS_DOCK
+    enabled: Boolean = ENABLE_EXPERIMENTAL_GLASS_DOCK,
+    initialContentReady: Boolean = true
 ): ShreyGlassBackdropState? {
     val view = LocalView.current
     val supportsBackdropEffect = enabled &&
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
         view.isHardwareAccelerated
     if (!supportsBackdropEffect) return null
-    val layer = rememberGraphicsLayer()
-    return remember(layer) { ShreyGlassBackdropState(layer) }
+    val primaryLayer = rememberGraphicsLayer()
+    val overlayLayer = rememberGraphicsLayer()
+    return remember(primaryLayer, overlayLayer) {
+        ShreyGlassBackdropState(
+            graphicsLayer = primaryLayer,
+            overlayGraphicsLayer = overlayLayer,
+            initialContentReady = initialContentReady
+        )
+    }
 }
 
 /**
- * Records ONLY the narrow bottom screen strip behind the floating navigation dock into [state]
- * at [BACKDROP_DOWNSAMPLE_SCALE] (0.5x) while drawing the real main screen directly to the
- * framebuffer (no full-screen offscreen [GraphicsLayer] flattening and no nested RenderNodes).
+ * Records either the narrow bottom strip ([ShreyBackdropCaptureMode.BOTTOM_STRIP]) or the full
+ * viewport ([ShreyBackdropCaptureMode.FULL_VIEWPORT]) into [state] at [captureScale] (default 0.5x)
+ * while drawing the real main content directly to the framebuffer (zero full-screen offscreen
+ * layer flattening on normal draw).
  *
- * When [active] is false (dock hidden, keyboard open, or debug-isolated) or [state.pauseCapture]
- * is true (active capsule finger drag), bypasses recording completely.
+ * When [captureMode] is [ShreyBackdropCaptureMode.BOTTOM_STRIP] and [overlayActive] is `true`,
+ * captures a full-viewport snapshot into [ShreyGlassBackdropState.overlayGraphicsLayer] without
+ * resizing or invalidating the bottom dock's primary [ShreyGlassBackdropState.graphicsLayer]
+ * (preventing all dock/menu flicker during dropdown open and dismissal).
+ *
+ * Implemented as a [DrawModifierNode] so external frame events (such as live
+ * [android.view.TextureView] video frames) can invoke [ShreyGlassBackdropState.requestRecapture]
+ * and refresh the GPU backdrop with zero Compose recompositions.
  */
 fun Modifier.shreyGlassBackdropSource(
     state: ShreyGlassBackdropState?,
     active: Boolean,
-    stripHeightPx: Int = 0
+    stripHeightPx: Int = 0,
+    captureMode: ShreyBackdropCaptureMode = ShreyBackdropCaptureMode.BOTTOM_STRIP,
+    captureScale: Float = BACKDROP_DOWNSAMPLE_SCALE,
+    overlayActive: Boolean = false
 ): Modifier {
-    if (state == null || !active) return this
+    if (state == null) return this
     return this
         .onGloballyPositioned { coords ->
             val pos = coords.positionInRoot()
@@ -172,46 +299,195 @@ fun Modifier.shreyGlassBackdropSource(
                 state.hostOriginX = pos.x
                 state.hostOriginY = pos.y
                 state.notifyBackdropUpdated()
+                state.notifyOverlayBackdropUpdated()
             }
         }
-        .drawWithContent {
-            // Always draw main content directly to screen (zero full-screen offscreen layer)
-            drawContent()
+        .then(
+            GlassBackdropSourceElement(
+                state = state,
+                active = active,
+                stripHeightPx = stripHeightPx,
+                captureMode = captureMode,
+                captureScale = captureScale,
+                overlayActive = overlayActive
+            )
+        )
+}
 
-            if (state.pauseCapture) return@drawWithContent
+private data class GlassBackdropSourceElement(
+    val state: ShreyGlassBackdropState,
+    val active: Boolean,
+    val stripHeightPx: Int,
+    val captureMode: ShreyBackdropCaptureMode,
+    val captureScale: Float,
+    val overlayActive: Boolean
+) : ModifierNodeElement<GlassBackdropSourceNode>() {
+    override fun create(): GlassBackdropSourceNode = GlassBackdropSourceNode(
+        state = state,
+        active = active,
+        stripHeightPx = stripHeightPx,
+        captureMode = captureMode,
+        captureScale = captureScale,
+        overlayActive = overlayActive
+    )
 
-            val w = size.width
-            val h = size.height
-            if (w <= 1f || h <= 1f) return@drawWithContent
+    override fun update(node: GlassBackdropSourceNode) {
+        node.updateState(
+            newState = state,
+            newActive = active,
+            newStripHeightPx = stripHeightPx,
+            newCaptureMode = captureMode,
+            newCaptureScale = captureScale,
+            newOverlayActive = overlayActive
+        )
+    }
 
-            val targetStripH = if (stripHeightPx > 0) {
-                min(h, stripHeightPx.toFloat())
-            } else {
-                min(h, 132.dp.toPx())
-            }.coerceAtLeast(1f)
-            val stripTopY = (h - targetStripH).coerceAtLeast(0f)
-            val captureScale = BACKDROP_DOWNSAMPLE_SCALE
-            val recW = (w * captureScale).roundToInt().coerceAtLeast(1)
-            val recH = (targetStripH * captureScale).roundToInt().coerceAtLeast(1)
+    override fun InspectorInfo.inspectableProperties() {
+        name = "shreyGlassBackdropSource"
+    }
+}
 
+private class GlassBackdropSourceNode(
+    private var state: ShreyGlassBackdropState,
+    private var active: Boolean,
+    private var stripHeightPx: Int,
+    private var captureMode: ShreyBackdropCaptureMode,
+    private var captureScale: Float,
+    private var overlayActive: Boolean
+) : Modifier.Node(), DrawModifierNode {
+    private var needsOverlaySnapshot: Boolean = overlayActive
+
+    private val primaryInvalidator: () -> Unit = {
+        if (isAttached && active) {
+            invalidateDraw()
+        }
+    }
+
+    private val overlayInvalidator: () -> Unit = {
+        if (isAttached) {
+            needsOverlaySnapshot = true
+            invalidateDraw()
+        }
+    }
+
+    fun updateState(
+        newState: ShreyGlassBackdropState,
+        newActive: Boolean,
+        newStripHeightPx: Int,
+        newCaptureMode: ShreyBackdropCaptureMode,
+        newCaptureScale: Float,
+        newOverlayActive: Boolean
+    ) {
+        val primaryChanged = state !== newState ||
+            active != newActive ||
+            stripHeightPx != newStripHeightPx ||
+            captureMode != newCaptureMode ||
+            captureScale != newCaptureScale
+        val overlayTurnedOn = !overlayActive && newOverlayActive
+        if (state !== newState) {
+            state.unregisterSourceInvalidator(primaryInvalidator)
+            state = newState
+            if (isAttached) {
+                state.registerSourceInvalidator(primaryInvalidator, overlayInvalidator)
+            }
+        }
+        active = newActive
+        stripHeightPx = newStripHeightPx
+        captureMode = newCaptureMode
+        captureScale = newCaptureScale
+        overlayActive = newOverlayActive
+        state.useDedicatedOverlayLayer = (captureMode == ShreyBackdropCaptureMode.BOTTOM_STRIP)
+
+        if (overlayTurnedOn && captureMode == ShreyBackdropCaptureMode.BOTTOM_STRIP) {
+            needsOverlaySnapshot = true
+            if (isAttached) {
+                invalidateDraw()
+            }
+        } else if (primaryChanged && isAttached && active) {
+            invalidateDraw()
+        }
+        // Notice: when overlayActive turns OFF (after dropdown exit animation finishes), we do NOT
+        // invalidate or touch the primary dock GraphicsLayer — zero dock redraw and zero flicker.
+    }
+
+    override fun onAttach() {
+        state.useDedicatedOverlayLayer = (captureMode == ShreyBackdropCaptureMode.BOTTOM_STRIP)
+        state.registerSourceInvalidator(primaryInvalidator, overlayInvalidator)
+    }
+
+    override fun onDetach() {
+        state.unregisterSourceInvalidator(primaryInvalidator)
+    }
+
+    override fun ContentDrawScope.draw() {
+        // Always draw main content directly to screen (zero full-screen offscreen layer)
+        drawContent()
+
+        val w = size.width
+        val h = size.height
+        if (w <= 1f || h <= 1f) return
+
+        val scaleFactor = captureScale.coerceIn(0.25f, 1.0f)
+
+        // 1. Dedicated full-viewport overlay snapshot (for BOTTOM_STRIP hosts when a 3-dot menu opens).
+        // Recorded independently so the bottom dock's GraphicsLayer never changes size or stripTopOffsetPx.
+        if (captureMode == ShreyBackdropCaptureMode.BOTTOM_STRIP &&
+            (needsOverlaySnapshot || (overlayActive && !state.isOverlayRecorded))
+        ) {
+            val fullW = (w * scaleFactor).roundToInt().coerceAtLeast(1)
+            val fullH = (h * scaleFactor).roundToInt().coerceAtLeast(1)
             isCapturingDockStrip = true
             try {
-                state.graphicsLayer.record(size = IntSize(recW, recH)) {
-                    scale(scaleX = captureScale, scaleY = captureScale, pivot = Offset.Zero) {
-                        translate(left = 0f, top = -stripTopY) {
-                            this@drawWithContent.drawContent()
-                        }
+                state.overlayGraphicsLayer.record(size = IntSize(fullW, fullH)) {
+                    scale(scaleX = scaleFactor, scaleY = scaleFactor, pivot = Offset.Zero) {
+                        this@draw.drawContent()
                     }
                 }
             } finally {
                 isCapturingDockStrip = false
             }
-
-            state.stripTopOffsetPx = stripTopY
-            state.backdropScale = captureScale
-            state.isRecorded = true
-            state.notifyBackdropUpdated()
+            state.overlayBackdropScale = scaleFactor
+            state.isOverlayRecorded = true
+            needsOverlaySnapshot = false
+            state.notifyOverlayBackdropUpdated()
         }
+
+        // 2. Primary backdrop capture (BOTTOM_STRIP for main app dock, FULL_VIEWPORT for video player)
+        if (!active || state.pauseCapture) return
+
+        val (stripTopY, targetStripH) = when (captureMode) {
+            ShreyBackdropCaptureMode.FULL_VIEWPORT -> 0f to h
+            ShreyBackdropCaptureMode.BOTTOM_STRIP -> {
+                val stripH = if (stripHeightPx > 0) {
+                    min(h, stripHeightPx.toFloat())
+                } else {
+                    min(h, 132.dp.toPx())
+                }.coerceAtLeast(1f)
+                (h - stripH).coerceAtLeast(0f) to stripH
+            }
+        }
+
+        val recW = (w * scaleFactor).roundToInt().coerceAtLeast(1)
+        val recH = (targetStripH * scaleFactor).roundToInt().coerceAtLeast(1)
+
+        isCapturingDockStrip = true
+        try {
+            state.graphicsLayer.record(size = IntSize(recW, recH)) {
+                scale(scaleX = scaleFactor, scaleY = scaleFactor, pivot = Offset.Zero) {
+                    translate(left = 0f, top = -stripTopY) {
+                        this@draw.drawContent()
+                    }
+                }
+            }
+        } finally {
+            isCapturingDockStrip = false
+        }
+
+        state.stripTopOffsetPx = stripTopY
+        state.backdropScale = scaleFactor
+        state.isRecorded = true
+        state.notifyBackdropUpdated()
+    }
 }
 
 private class SurfaceOriginHolder {
@@ -222,19 +498,21 @@ private class SurfaceOriginHolder {
 private fun Modifier.shreyGlassBackdropSlice(
     state: ShreyGlassBackdropState,
     originHolder: SurfaceOriginHolder,
-    isDark: Boolean
-): Modifier = this then GlassBackdropSliceElement(state, originHolder, isDark)
+    isDark: Boolean,
+    preferOverlayLayer: Boolean = false
+): Modifier = this then GlassBackdropSliceElement(state, originHolder, isDark, preferOverlayLayer)
 
 private data class GlassBackdropSliceElement(
     val state: ShreyGlassBackdropState,
     val originHolder: SurfaceOriginHolder,
-    val isDark: Boolean
+    val isDark: Boolean,
+    val preferOverlayLayer: Boolean
 ) : ModifierNodeElement<GlassBackdropSliceNode>() {
     override fun create(): GlassBackdropSliceNode =
-        GlassBackdropSliceNode(state, originHolder, isDark)
+        GlassBackdropSliceNode(state, originHolder, isDark, preferOverlayLayer)
 
     override fun update(node: GlassBackdropSliceNode) {
-        node.updateState(state, originHolder, isDark)
+        node.updateState(state, originHolder, isDark, preferOverlayLayer)
     }
 
     override fun InspectorInfo.inspectableProperties() {
@@ -245,25 +523,37 @@ private data class GlassBackdropSliceElement(
 private class GlassBackdropSliceNode(
     private var state: ShreyGlassBackdropState,
     private var originHolder: SurfaceOriginHolder,
-    private var isDark: Boolean
+    private var isDark: Boolean,
+    private var preferOverlayLayer: Boolean
 ) : Modifier.Node(), DrawModifierNode {
+    private var registeredForOverlay: Boolean = false
+
     private val invalidator: () -> Unit = {
         if (isAttached) {
             invalidateDraw()
         }
     }
 
+    private fun shouldUseOverlayLayer(): Boolean =
+        preferOverlayLayer && state.useDedicatedOverlayLayer
+
     fun updateState(
         newState: ShreyGlassBackdropState,
         newOriginHolder: SurfaceOriginHolder,
-        newIsDark: Boolean
+        newIsDark: Boolean,
+        newPreferOverlayLayer: Boolean
     ) {
-        if (state !== newState) {
-            state.unregisterSliceInvalidator(invalidator)
+        val nextForOverlay = newPreferOverlayLayer && newState.useDedicatedOverlayLayer
+        if (state !== newState || registeredForOverlay != nextForOverlay) {
+            state.unregisterSliceInvalidator(invalidator, forOverlayLayer = registeredForOverlay)
             state = newState
+            preferOverlayLayer = newPreferOverlayLayer
+            registeredForOverlay = nextForOverlay
             if (isAttached) {
-                state.registerSliceInvalidator(invalidator)
+                state.registerSliceInvalidator(invalidator, forOverlayLayer = registeredForOverlay)
             }
+        } else {
+            preferOverlayLayer = newPreferOverlayLayer
         }
         originHolder = newOriginHolder
         isDark = newIsDark
@@ -273,24 +563,36 @@ private class GlassBackdropSliceNode(
     }
 
     override fun onAttach() {
-        state.registerSliceInvalidator(invalidator)
+        registeredForOverlay = shouldUseOverlayLayer()
+        state.registerSliceInvalidator(invalidator, forOverlayLayer = registeredForOverlay)
     }
 
     override fun onDetach() {
-        state.unregisterSliceInvalidator(invalidator)
+        state.unregisterSliceInvalidator(invalidator, forOverlayLayer = registeredForOverlay)
     }
 
     override fun ContentDrawScope.draw() {
-        if (!state.isRecorded) {
-            drawRect(if (isDark) Color(0xCC14161B) else Color(0xDCF7F7F5))
+        val useOverlay = shouldUseOverlayLayer()
+        val ready = if (useOverlay) {
+            state.isOverlayRecorded
+        } else {
+            state.isRecorded && state.hasContentFrame
+        }
+        if (!ready) {
+            // Visually matched frosted neutral tone fed into the exact same AGSL/blur RenderEffect
+            // so video controls and newly opening menus NEVER look transparent before frame 1 arrives.
+            drawRect(if (isDark) Color(0xFF1A1E28) else Color(0xFFECEEF2))
             return
         }
+        val layer = if (useOverlay) state.overlayGraphicsLayer else state.graphicsLayer
+        val stripOffset = if (useOverlay) 0f else state.stripTopOffsetPx
+        val scaleValue = if (useOverlay) state.overlayBackdropScale else state.backdropScale
         val dx = -(originHolder.x - state.hostOriginX)
-        val dy = -(originHolder.y - (state.hostOriginY + state.stripTopOffsetPx))
-        val invScale = 1f / state.backdropScale.coerceAtLeast(0.1f)
+        val dy = -(originHolder.y - (state.hostOriginY + stripOffset))
+        val invScale = 1f / scaleValue.coerceAtLeast(0.1f)
         translate(left = dx, top = dy) {
             scale(scaleX = invScale, scaleY = invScale, pivot = Offset.Zero) {
-                drawLayer(state.graphicsLayer)
+                drawLayer(layer)
             }
         }
     }
@@ -329,7 +631,11 @@ fun ShreyRefractiveGlassSurface(
     val reducedMotion = LocalReducedMotion.current
     val density = LocalDensity.current
     val view = LocalView.current
-    val backdropState = if (role == ShreyGlassSurfaceRole.DOCK) LocalShreyGlassBackdrop.current else null
+
+    val supportsLiveBackdropRole = role == ShreyGlassSurfaceRole.DOCK ||
+        role == ShreyGlassSurfaceRole.CONTROL ||
+        role == ShreyGlassSurfaceRole.PANEL
+    val backdropState = if (supportsLiveBackdropRole) LocalShreyGlassBackdrop.current else null
 
     val isHardwareAccelerated = view.isHardwareAccelerated
     val apiLevel = Build.VERSION.SDK_INT
@@ -340,43 +646,80 @@ fun ShreyRefractiveGlassSurface(
 
     val pxDensity = density.density
     val cornerRadiusPx = remember(cornerRadius, density) { with(density) { cornerRadius.toPx() } }
-    // Balanced blur radius paired with the 0.5x downsampled strip + hardware bilinear upscale:
-    // preserves visible underlying detail along the curved refractive bevel while keeping the
-    // calm central region softly frosted and effortless to read.
-    val frostBlurPx = remember(isDark, density) {
-        with(density) { (if (isDark) 5.5.dp else 6.0.dp).toPx().coerceAtLeast(1f) }
+    // Balanced Gaussian blur radii paired with 0.5x downsampled backdrop + bilinear upscale:
+    // - DOCK: preserves Shrey's exact footer navigation optical frost & bevel refraction.
+    // - CONTROL: crisp frosted glass buttons matching the restrained 1x Speed / dock finish.
+    // - PANEL: lush creamy blur behind menus & sheets for effortless text legibility.
+    val frostBlurPx = remember(role, isDark, density) {
+        with(density) {
+            when (role) {
+                ShreyGlassSurfaceRole.PANEL -> if (isDark) 8.5.dp else 8.0.dp
+                ShreyGlassSurfaceRole.CONTROL -> 6.5.dp
+                else -> if (isDark) 5.5.dp else 6.0.dp
+            }.toPx().coerceAtLeast(1f)
+        }
     }
     val bevelWidthPx = remember(role, density) {
         with(density) {
             when (role) {
                 ShreyGlassSurfaceRole.CAPSULE -> 14.dp
                 ShreyGlassSurfaceRole.FILTER_TRACK -> 11.dp
+                ShreyGlassSurfaceRole.CONTROL -> 9.dp
+                ShreyGlassSurfaceRole.PANEL -> 14.dp
                 ShreyGlassSurfaceRole.DOCK -> 15.dp
             }.toPx()
         }
     }
-    val refractionStrengthPx = remember(isDark, density) {
-        with(density) { (if (isDark) 13.dp else 11.5.dp).toPx() }
+    val baseRefractionStrengthPx = remember(role, isDark, density) {
+        with(density) {
+            when (role) {
+                ShreyGlassSurfaceRole.CONTROL -> 7.5.dp
+                ShreyGlassSurfaceRole.PANEL -> if (isDark) 10.5.dp else 9.5.dp
+                else -> if (isDark) 13.dp else 11.5.dp
+            }.toPx()
+        }
     }
+    val dispersionStrength = when (role) {
+        ShreyGlassSurfaceRole.CONTROL -> 0.028f
+        ShreyGlassSurfaceRole.PANEL -> 0.042f
+        else -> 0.095f
+    }
+    val edgeTintAlpha = when (role) {
+        ShreyGlassSurfaceRole.CONTROL -> if (isDark) 0.20f else 0.34f
+        ShreyGlassSurfaceRole.PANEL -> if (isDark) 0.42f else 0.56f
+        else -> if (isDark) 0.22f else 0.30f
+    }
+    val centerTintAlpha = when (role) {
+        ShreyGlassSurfaceRole.CONTROL -> if (isDark) 0.34f else 0.50f
+        ShreyGlassSurfaceRole.PANEL -> if (isDark) 0.60f else 0.74f
+        else -> if (isDark) 0.44f else 0.52f
+    }
+    // Preserve micro-prism glint strictly on DOCK; disable on CONTROL/PANEL so circular buttons
+    // over high-contrast video never show an artificial blue/cyan glow between controls.
+    val prismStrength = if (role == ShreyGlassSurfaceRole.DOCK) 1.0f else 0.0f
 
     // Tier selection
-    val useLiveBackdropLayer = role == ShreyGlassSurfaceRole.DOCK &&
+    val useLiveBackdropLayer = supportsLiveBackdropRole &&
         backdropState != null &&
         isHardwareAccelerated &&
         apiLevel >= Build.VERSION_CODES.S
 
-    val useDockAgslRefraction = useLiveBackdropLayer &&
+    val useLiveAgslRefraction = useLiveBackdropLayer &&
         apiLevel >= Build.VERSION_CODES.TIRAMISU &&
         !reducedMotion
 
-    val useOpticalPillAgslShader = (role == ShreyGlassSurfaceRole.CAPSULE || role == ShreyGlassSurfaceRole.FILTER_TRACK) &&
+    val useOpticalPillAgslShader = !useLiveBackdropLayer &&
+        (role == ShreyGlassSurfaceRole.CAPSULE ||
+            role == ShreyGlassSurfaceRole.FILTER_TRACK ||
+            role == ShreyGlassSurfaceRole.CONTROL ||
+            role == ShreyGlassSurfaceRole.PANEL) &&
         isHardwareAccelerated &&
         apiLevel >= Build.VERSION_CODES.TIRAMISU &&
         !reducedMotion
 
     // Cached RuntimeShader instances (compiled once, never re-allocated during drags or scrolls)
-    val dockShader = remember(useDockAgslRefraction) {
-        if (useDockAgslRefraction && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+    val liveBackdropShader = remember(useLiveAgslRefraction) {
+        if (useLiveAgslRefraction && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             compileRuntimeShaderSafely(DOCK_REFRACTIVE_GLASS_AGSL)
         } else {
             null
@@ -385,10 +728,11 @@ fun ShreyRefractiveGlassSurface(
 
     val opticalPillShader = remember(useOpticalPillAgslShader, role) {
         if (useOpticalPillAgslShader && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val source = if (role == ShreyGlassSurfaceRole.CAPSULE) {
-                CAPSULE_OPTICAL_GLASS_AGSL
-            } else {
-                FILTER_TRACK_OPTICAL_GLASS_AGSL
+            val source = when (role) {
+                ShreyGlassSurfaceRole.CAPSULE -> CAPSULE_OPTICAL_GLASS_AGSL
+                ShreyGlassSurfaceRole.CONTROL -> CONTROL_OPTICAL_GLASS_AGSL
+                ShreyGlassSurfaceRole.PANEL -> PANEL_OPTICAL_GLASS_AGSL
+                else -> FILTER_TRACK_OPTICAL_GLASS_AGSL
             }
             compileRuntimeShaderSafely(source)
         } else {
@@ -396,29 +740,49 @@ fun ShreyRefractiveGlassSurface(
         }
     }
 
-    // Cached RenderEffect for the dock backdrop slice (rebuilt ONLY on layout size, density, or theme change)
-    val dockBackdropRenderEffect: RenderEffect? = remember(
+    // Cached RenderEffect for the live blurred & refracted backdrop slice
+    // (rebuilt ONLY on layout size, density, role, or theme change)
+    val liveBackdropRenderEffect: RenderEffect? = remember(
         useLiveBackdropLayer,
-        dockShader,
+        liveBackdropShader,
         surfaceSizePx,
         pxDensity,
         cornerRadiusPx,
         bevelWidthPx,
-        refractionStrengthPx,
+        baseRefractionStrengthPx,
+        dispersionStrength,
+        edgeTintAlpha,
+        centerTintAlpha,
+        prismStrength,
         frostBlurPx,
         isDark
     ) {
         if (!useLiveBackdropLayer || surfaceSizePx.width <= 2 || surfaceSizePx.height <= 2) {
             null
-        } else if (dockShader != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        } else if (liveBackdropShader != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val minDimPx = min(surfaceSizePx.width, surfaceSizePx.height).toFloat()
+            val safeRefractionPx = if (role == ShreyGlassSurfaceRole.CONTROL) {
+                min(baseRefractionStrengthPx, minDimPx * 0.14f)
+            } else {
+                baseRefractionStrengthPx
+            }
+            val safeBevelPx = if (role == ShreyGlassSurfaceRole.CONTROL) {
+                min(bevelWidthPx, minDimPx * 0.34f)
+            } else {
+                bevelWidthPx
+            }
             buildDockRefractiveRenderEffect(
-                shader = dockShader,
+                shader = liveBackdropShader,
                 widthPx = surfaceSizePx.width.toFloat(),
                 heightPx = surfaceSizePx.height.toFloat(),
                 density = pxDensity,
                 cornerRadiusPx = cornerRadiusPx,
-                bevelWidthPx = bevelWidthPx,
-                refractionPx = refractionStrengthPx,
+                bevelWidthPx = safeBevelPx,
+                refractionPx = safeRefractionPx,
+                dispersion = dispersionStrength,
+                edgeTintAlpha = edgeTintAlpha,
+                centerTintAlpha = centerTintAlpha,
+                prismStrength = prismStrength,
                 frostBlurPx = frostBlurPx,
                 isDark = isDark
             ) ?: buildBlurOnlyRenderEffect(frostBlurPx)
@@ -440,13 +804,18 @@ fun ShreyRefractiveGlassSurface(
         Modifier
     }
 
+    val preferOverlayLayer = role == ShreyGlassSurfaceRole.PANEL
     val positionModifier = if (useLiveBackdropLayer) {
         Modifier.onGloballyPositioned { coords ->
             val pos = coords.positionInRoot()
             if (surfaceOriginHolder.x != pos.x || surfaceOriginHolder.y != pos.y) {
                 surfaceOriginHolder.x = pos.x
                 surfaceOriginHolder.y = pos.y
-                backdropState?.notifyBackdropUpdated()
+                if (preferOverlayLayer && backdropState?.useDedicatedOverlayLayer == true) {
+                    backdropState.notifyOverlayBackdropUpdated()
+                } else {
+                    backdropState?.notifyBackdropUpdated()
+                }
             }
         }
     } else {
@@ -464,26 +833,27 @@ fun ShreyRefractiveGlassSurface(
             }
             .then(positionModifier)
     ) {
-        // Layer 1: Live GPU-refracted / frosted backdrop slice (Dock on API 31+)
-        if (useLiveBackdropLayer && backdropState != null && dockBackdropRenderEffect != null) {
+        // Layer 1: Live GPU-blurred & refracted backdrop slice (DOCK, CONTROL, PANEL on API 31+)
+        if (useLiveBackdropLayer && backdropState != null && liveBackdropRenderEffect != null) {
             Box(
                 modifier = Modifier
                     .matchParentSize()
                     .graphicsLayer {
                         clip = true
                         this.shape = shape
-                        renderEffect = dockBackdropRenderEffect
+                        renderEffect = liveBackdropRenderEffect
                     }
                     .shreyGlassBackdropSlice(
                         state = backdropState,
                         originHolder = surfaceOriginHolder,
-                        isDark = isDark
+                        isDark = isDark,
+                        preferOverlayLayer = preferOverlayLayer
                     )
             )
         }
 
         // Layer 2: Surface optical body, bevel reflections, and crisp perimeter rim
-        val agslHandledSurfaceBody = (dockShader != null && dockBackdropRenderEffect != null)
+        val agslHandledSurfaceBody = (liveBackdropShader != null && liveBackdropRenderEffect != null)
         Box(
             modifier = Modifier
                 .matchParentSize()
@@ -494,25 +864,26 @@ fun ShreyRefractiveGlassSurface(
                     bevelWidthPx = bevelWidthPx,
                     opticalPillShader = opticalPillShader,
                     hasLiveAgslBackdrop = agslHandledSurfaceBody,
-                    hasLiveBlurBackdrop = useLiveBackdropLayer && dockBackdropRenderEffect != null && !agslHandledSurfaceBody
+                    hasLiveBlurBackdrop = useLiveBackdropLayer && liveBackdropRenderEffect != null && !agslHandledSurfaceBody
                 )
         )
 
-        // Layer 3: Crisp icons, labels, and interactive dock track above the glass
+        // Layer 3: Crisp icons, labels, and interactive content above the blurred glass
         content()
     }
 }
 
 /**
  * Draws the cached optical glass treatment:
- * - For [ShreyGlassSurfaceRole.CAPSULE] and [ShreyGlassSurfaceRole.FILTER_TRACK] on API 33+ with
- *   [opticalPillShader]: renders a single-pass AGSL crystal lens/track (`ShaderBrush`) with smooth
- *   SDF bevel curvature, specular arc, internal reflection, and restrained edge micro-dispersion.
- * - For [ShreyGlassSurfaceRole.DOCK] with live AGSL backdrop: adds only a razor-crisp hairline
- *   specular outer contour so the shader's refracted interior remains completely unobstructed.
- * - For API 31–32 blur backdrop or API 29–30 / reduced-motion / fallback: renders a multi-layer
- *   React Bits-inspired optical glass surface (translucent frost + 135° sheen + inner bevel
- *   thickness + 150° directional rim + subtle overhead catchlight).
+ * - Path B (Priority 1): For [ShreyGlassSurfaceRole.DOCK], [ShreyGlassSurfaceRole.CONTROL], and
+ *   [ShreyGlassSurfaceRole.PANEL] with live AGSL blurred+refracted backdrop: adds ONLY a razor-crisp
+ *   hairline specular outer contour so the shader's genuinely blurred & refracted interior shines
+ *   completely unobstructed.
+ * - Path A (Priority 2): For standalone optical surfaces without a live backdrop (`CAPSULE`,
+ *   `FILTER_TRACK`, or `CONTROL`/`PANEL` on non-live-backdrop fallback paths like HDR `SurfaceView`):
+ *   renders a single-pass AGSL optical glass surface.
+ * - Path C (Priority 3): For API 31–32 GPU blur backdrop (translucent veil over real `createBlurEffect`)
+ *   or API 29–30 / reduced-motion / fallback.
  */
 private fun Modifier.drawOpticalGlassOverlay(
     role: ShreyGlassSurfaceRole,
@@ -533,29 +904,12 @@ private fun Modifier.drawOpticalGlassOverlay(
     val cr = CornerRadius(radius, radius)
     val pxDensity = density
 
-    // Path A: Capsule or Filter Track with cached single-pass AGSL optical glass shader (API 33+)
-    if ((role == ShreyGlassSurfaceRole.CAPSULE || role == ShreyGlassSurfaceRole.FILTER_TRACK) &&
-        opticalPillShader != null &&
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+    // Path B: Surface already shaded by live GPU blur + AGSL refractive RenderEffect — add crisp hairline rim only
+    if (hasLiveAgslBackdrop &&
+        (role == ShreyGlassSurfaceRole.DOCK ||
+            role == ShreyGlassSurfaceRole.CONTROL ||
+            role == ShreyGlassSurfaceRole.PANEL)
     ) {
-        val shaderBrush = buildOpticalPillShaderBrush(
-            shader = opticalPillShader,
-            widthPx = w,
-            heightPx = h,
-            density = pxDensity,
-            cornerRadiusPx = radius,
-            bevelWidthPx = bevelWidthPx,
-            isDark = isDark
-        )
-        if (shaderBrush != null) {
-            return@drawWithCache onDrawBehind {
-                drawRoundRect(brush = shaderBrush, cornerRadius = cr)
-            }
-        }
-    }
-
-    // Path B: Dock already shaded by live AGSL refractive RenderEffect — add crisp hairline rim
-    if (role == ShreyGlassSurfaceRole.DOCK && hasLiveAgslBackdrop) {
         val rimBrush = buildDirectionalRimBrush(
             width = w,
             height = h,
@@ -577,15 +931,48 @@ private fun Modifier.drawOpticalGlassOverlay(
         }
     }
 
+    // Path A: Non-backdrop optical glass surfaces with cached single-pass AGSL shader (API 33+)
+    if (!hasLiveBlurBackdrop &&
+        (role == ShreyGlassSurfaceRole.CAPSULE ||
+            role == ShreyGlassSurfaceRole.FILTER_TRACK ||
+            role == ShreyGlassSurfaceRole.CONTROL ||
+            role == ShreyGlassSurfaceRole.PANEL) &&
+        opticalPillShader != null &&
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+    ) {
+        val shaderBrush = buildOpticalPillShaderBrush(
+            shader = opticalPillShader,
+            widthPx = w,
+            heightPx = h,
+            density = pxDensity,
+            cornerRadiusPx = radius,
+            bevelWidthPx = bevelWidthPx,
+            isDark = isDark
+        )
+        if (shaderBrush != null) {
+            return@drawWithCache onDrawBehind {
+                drawRoundRect(brush = shaderBrush, cornerRadius = cr)
+            }
+        }
+    }
+
     // Path C: Multi-layer optical glass surface (API 31–32 blur overlay OR API 29–30 / fallback)
     val strongEdge = role == ShreyGlassSurfaceRole.CAPSULE
     val baseFillColor = when {
         role == ShreyGlassSurfaceRole.CAPSULE && isDark -> Color(0x36FFFFFF)
         role == ShreyGlassSurfaceRole.CAPSULE && !isDark -> Color(0xB8FFFFFF)
-        role == ShreyGlassSurfaceRole.FILTER_TRACK && isDark -> Color(0x8814171D)
-        role == ShreyGlassSurfaceRole.FILTER_TRACK && !isDark -> Color(0xA6FFFFFF)
+        hasLiveBlurBackdrop && role == ShreyGlassSurfaceRole.CONTROL && isDark -> Color(0x4D12151C)
+        hasLiveBlurBackdrop && role == ShreyGlassSurfaceRole.CONTROL && !isDark -> Color(0x82F7F7F5)
+        hasLiveBlurBackdrop && role == ShreyGlassSurfaceRole.PANEL && isDark -> Color(0x8A12151C)
+        hasLiveBlurBackdrop && role == ShreyGlassSurfaceRole.PANEL && !isDark -> Color(0xADF7F7F5)
         hasLiveBlurBackdrop && isDark -> Color(0x7814161B)
         hasLiveBlurBackdrop && !isDark -> Color(0x96FFFFFF)
+        role == ShreyGlassSurfaceRole.CONTROL && isDark -> Color(0x7012151C)
+        role == ShreyGlassSurfaceRole.CONTROL && !isDark -> Color(0xB0F5F5F2)
+        role == ShreyGlassSurfaceRole.PANEL && isDark -> Color(0xCC12151C)
+        role == ShreyGlassSurfaceRole.PANEL && !isDark -> Color(0xE8F7F7F5)
+        role == ShreyGlassSurfaceRole.FILTER_TRACK && isDark -> Color(0x8814171D)
+        role == ShreyGlassSurfaceRole.FILTER_TRACK && !isDark -> Color(0xA6FFFFFF)
         isDark -> Color(0xD8161920)
         else -> Color(0xDEFFFFFF)
     }
@@ -691,7 +1078,7 @@ private fun Modifier.drawOpticalGlassOverlay(
         drawRoundRect(color = baseFillColor, cornerRadius = cr)
         drawRoundRect(brush = internalDepthBrush, cornerRadius = cr)
         drawRoundRect(brush = sheenBrush, cornerRadius = cr)
-        if (strongEdge || hasLiveBlurBackdrop) {
+        if (strongEdge || (hasLiveBlurBackdrop && role == ShreyGlassSurfaceRole.DOCK)) {
             drawRoundRect(
                 brush = spectralGlintBrush,
                 topLeft = Offset(outerInset, outerInset),
@@ -769,6 +1156,10 @@ private fun buildDockRefractiveRenderEffect(
     cornerRadiusPx: Float,
     bevelWidthPx: Float,
     refractionPx: Float,
+    dispersion: Float,
+    edgeTintAlpha: Float,
+    centerTintAlpha: Float,
+    prismStrength: Float,
     frostBlurPx: Float,
     isDark: Boolean
 ): RenderEffect? {
@@ -783,7 +1174,10 @@ private fun buildDockRefractiveRenderEffect(
         shader.setFloatUniform("uRadius", safeRadius)
         shader.setFloatUniform("uBevelWidth", safeBevel)
         shader.setFloatUniform("uRefractionStrength", refractionPx)
-        shader.setFloatUniform("uDispersion", 0.095f)
+        shader.setFloatUniform("uDispersion", dispersion)
+        shader.setFloatUniform("uEdgeTintAlpha", edgeTintAlpha)
+        shader.setFloatUniform("uCenterTintAlpha", centerTintAlpha)
+        shader.setFloatUniform("uPrismStrength", prismStrength)
         shader.setFloatUniform("uIsDark", if (isDark) 1f else 0f)
 
         val blurEffect = AndroidRenderEffect.createBlurEffect(
@@ -838,6 +1232,9 @@ uniform float uRadius;
 uniform float uBevelWidth;
 uniform float uRefractionStrength;
 uniform float uDispersion;
+uniform float uEdgeTintAlpha;
+uniform float uCenterTintAlpha;
+uniform float uPrismStrength;
 uniform float uIsDark;
 
 float sdRoundedBox(float2 p, float2 halfSize, float r) {
@@ -874,12 +1271,12 @@ half4 main(float2 fragCoord) {
 
     float2 n = sdNormal(p, halfSize, uRadius);
 
-    // Pull backdrop pixels inward along the bevel normal (negative distortionScale optical pull)
+    // Pull backdrop pixels inward along the bevel normal (React Bits optical bevel pull)
     float2 baseDisp = -n * (lensSlope * uRefractionStrength);
     float2 safeMin = float2(1.0, 1.0);
     float2 safeMax = max(uResolution - float2(1.0, 1.0), safeMin);
 
-    // Extremely restrained RGB chromatic dispersion strictly on curved bevel edges
+    // Minimal RGB chromatic dispersion strictly on curved bevel edges
     float2 coordR = clamp(fragCoord + baseDisp * (1.0 + uDispersion), safeMin, safeMax);
     float2 coordG = clamp(fragCoord + baseDisp, safeMin, safeMax);
     float2 coordB = clamp(fragCoord + baseDisp * (1.0 - uDispersion), safeMin, safeMax);
@@ -897,9 +1294,7 @@ half4 main(float2 fragCoord) {
     // underlying details visibly bend, softly frosted in the calm center for effortless legibility.
     float3 darkTint = float3(0.068, 0.075, 0.090);
     float3 lightTint = float3(0.976, 0.976, 0.968);
-    float edgeTintAlpha = mix(0.30, 0.22, uIsDark);
-    float centerTintAlpha = mix(0.52, 0.44, uIsDark);
-    float tintAlpha = mix(edgeTintAlpha, centerTintAlpha, calm);
+    float tintAlpha = mix(uEdgeTintAlpha, uCenterTintAlpha, calm);
     float3 tintColor = mix(lightTint, darkTint, uIsDark);
     float3 glassRgb = mix(refracted, tintColor, tintAlpha);
 
@@ -920,20 +1315,20 @@ half4 main(float2 fragCoord) {
     float sheenTop = 1.0 - smoothstep(0.0, 0.43, diag);
     float sheenBottom = smoothstep(0.66, 1.0, diag);
 
-    float sheenStrength = mix(0.22, 0.09, uIsDark);
-    float bounceStrength = mix(0.11, 0.04, uIsDark);
+    float sheenStrength = mix(0.22, 0.085, uIsDark);
+    float bounceStrength = mix(0.11, 0.038, uIsDark);
     glassRgb += float3(1.0) * (sheenTop * sheenStrength + sheenBottom * bounceStrength);
 
     // Subtle internal shadow along bottom bevel for dimensional glass thickness
     float innerShadow = innerBevel * specBottom * mix(0.085, 0.17, uIsDark);
     glassRgb -= float3(innerShadow);
 
-    // Directional Fresnel edge catchlight + internal caustic + micro-spectral crystal glint
-    float rimBoost = rimLine * (0.26 + 0.74 * specTop) * mix(0.48, 0.34, uIsDark)
+    // Directional Fresnel edge catchlight + internal caustic + optional dock micro-prism
+    float rimBoost = rimLine * (0.24 + 0.74 * specTop) * mix(0.48, 0.33, uIsDark)
                    + rimLine * specBottom * mix(0.22, 0.13, uIsDark);
-    float bevelGlow = innerBevel * (0.32 + 0.68 * specTop) * mix(0.15, 0.085, uIsDark)
-                    + causticBand * (0.45 + 0.55 * specTop) * mix(0.10, 0.065, uIsDark);
-    float3 microPrism = float3(0.020, 0.004, -0.018) * rimLine * (specTop - specBottom * 0.55);
+    float bevelGlow = innerBevel * (0.30 + 0.68 * specTop) * mix(0.15, 0.080, uIsDark)
+                    + causticBand * (0.45 + 0.55 * specTop) * mix(0.10, 0.060, uIsDark);
+    float3 microPrism = float3(0.020, 0.004, -0.018) * rimLine * (specTop - specBottom * 0.55) * uPrismStrength;
 
     glassRgb += float3(rimBoost + bevelGlow) + microPrism;
 
@@ -1115,4 +1510,455 @@ half4 main(float2 fragCoord) {
     return half4(half3(finalRgb * finalAlpha), half(finalAlpha));
 }
 """
+
+/**
+ * Single-pass AGSL optical glass shader for standalone circular and pill controls
+ * ([ShreyGlassSurfaceRole.CONTROL]) on Android 13+ (API 33+).
+ *
+ * Uses the exact smoked-glass darkness, hairline bevel, 135° Fresnel sheen, and subtle
+ * borosilicate edge micro-dispersion of Shrey's navigation dock and filter bar — keeping
+ * controls refined, grounded, and legible over bright or dark video without bright milky fills.
+ */
+private const val CONTROL_OPTICAL_GLASS_AGSL = """
+uniform float2 uResolution;
+uniform float uDensity;
+uniform float uRadius;
+uniform float uBevelWidth;
+uniform float uIsDark;
+
+float sdRoundedBox(float2 p, float2 halfSize, float r) {
+    float2 q = abs(p) - halfSize + float2(r);
+    return min(max(q.x, q.y), 0.0) + length(max(q, float2(0.0))) - r;
+}
+
+float2 sdNormal(float2 p, float2 halfSize, float r) {
+    float2 s = float2(p.x >= 0.0 ? 1.0 : -1.0, p.y >= 0.0 ? 1.0 : -1.0);
+    float2 q = abs(p) - halfSize + float2(r);
+    float2 m = max(q, float2(0.0));
+    float mLen = length(m);
+    if (mLen > 0.0001) {
+        return s * (m / mLen);
+    }
+    float k = smoothstep(-2.0, 2.0, q.x - q.y);
+    float2 interior = s * float2(k, 1.0 - k);
+    float iLen = length(interior);
+    return iLen > 0.0001 ? (interior / iLen) : float2(0.0, -1.0);
+}
+
+half4 main(float2 fragCoord) {
+    float2 halfSize = uResolution * 0.5;
+    float2 p = fragCoord - halfSize;
+    float dist = sdRoundedBox(p, halfSize, uRadius);
+    float edgeDepth = max(-dist, 0.0);
+    float edgeDp = edgeDepth / max(uDensity, 1.0);
+
+    float t = clamp(edgeDepth / max(uBevelWidth, 1.0), 0.0, 1.0);
+    float calm = smoothstep(0.0, 1.0, t);
+    float invCalm = clamp(1.0 - calm, 0.0, 1.0);
+    float bevelCurve = invCalm * sqrt(invCalm);
+
+    float2 n = sdNormal(p, halfSize, uRadius);
+    float2 lightDir = normalize(float2(-0.36, -0.93));
+    float specTop = max(dot(n, lightDir), 0.0);
+    float specBottom = max(dot(n, -lightDir), 0.0);
+
+    float rimSharp = exp(-edgeDp * 1.55);
+    float rimSoft = exp(-edgeDp * 0.44) * invCalm;
+    float causticDist = (edgeDp - 2.1) / 1.9;
+    float innerCaustic = exp(-(causticDist * causticDist)) * invCalm;
+
+    float2 uv = fragCoord / max(uResolution, float2(1.0));
+    float diag = uv.x * 0.54 + uv.y * 0.86;
+    float sheenTop = 1.0 - smoothstep(0.0, 0.42, diag);
+    float sheenBottom = smoothstep(0.68, 1.0, diag);
+
+    // Dark mode: restrained smoked obsidian glass matching Shrey's navigation dock & 1x pill
+    float3 darkBase = float3(0.072, 0.080, 0.098);
+    float darkRimBoost = rimSharp * (0.19 + 0.40 * specTop + 0.13 * specBottom)
+                       + rimSoft * (0.045 + 0.085 * specTop)
+                       + innerCaustic * (0.030 + 0.045 * specTop);
+    float darkInnerShadow = rimSoft * specBottom * 0.10;
+    float3 darkRgb = clamp(
+        darkBase + float3(sheenTop * 0.055 + sheenBottom * 0.022 + darkRimBoost - darkInnerShadow),
+        0.0,
+        1.0
+    );
+    float darkFinalA = clamp(0.44 + bevelCurve * 0.12 + darkRimBoost * 0.40, 0.0, 0.78);
+
+    // Light mode: crisp porcelain optical glass
+    float3 lightBase = float3(0.955, 0.955, 0.946);
+    float lightOuterEdge = exp(-edgeDp * 2.05) * (0.14 + 0.08 * specBottom);
+    float lightTopArc = rimSharp * specTop * 0.38 + rimSoft * specTop * 0.13;
+    float3 lightPrism = float3(-0.012, 0.003, 0.014) * rimSharp * (specTop - specBottom * 0.5);
+    float3 lightRgb = clamp(
+        lightBase + float3(sheenTop * 0.12 + lightTopArc * 0.32 - lightOuterEdge) + lightPrism,
+        0.0,
+        1.0
+    );
+    float lightFinalA = clamp(0.60 + bevelCurve * 0.12 + lightOuterEdge * 0.48 + lightTopArc * 0.30, 0.0, 0.86);
+
+    float3 finalRgb = mix(lightRgb, darkRgb, uIsDark);
+    float finalAlpha = mix(lightFinalA, darkFinalA, uIsDark);
+
+    return half4(half3(finalRgb * finalAlpha), half(finalAlpha));
+}
+"""
+
+/**
+ * Single-pass AGSL optical glass shader for floating menus, sheets, and overlay panels
+ * ([ShreyGlassSurfaceRole.PANEL]) on Android 13+ (API 33+).
+ *
+ * Delivers translucent smoked glass (Dark) or frosted porcelain glass (Light) with Shrey's
+ * signature refractive bevel edge, restrained overhead catchlight, and effortless text contrast
+ * without heavy opaque rectangles.
+ */
+private const val PANEL_OPTICAL_GLASS_AGSL = """
+uniform float2 uResolution;
+uniform float uDensity;
+uniform float uRadius;
+uniform float uBevelWidth;
+uniform float uIsDark;
+
+float sdRoundedBox(float2 p, float2 halfSize, float r) {
+    float2 q = abs(p) - halfSize + float2(r);
+    return min(max(q.x, q.y), 0.0) + length(max(q, float2(0.0))) - r;
+}
+
+float2 sdNormal(float2 p, float2 halfSize, float r) {
+    float2 s = float2(p.x >= 0.0 ? 1.0 : -1.0, p.y >= 0.0 ? 1.0 : -1.0);
+    float2 q = abs(p) - halfSize + float2(r);
+    float2 m = max(q, float2(0.0));
+    float mLen = length(m);
+    if (mLen > 0.0001) {
+        return s * (m / mLen);
+    }
+    float k = smoothstep(-2.0, 2.0, q.x - q.y);
+    float2 interior = s * float2(k, 1.0 - k);
+    float iLen = length(interior);
+    return iLen > 0.0001 ? (interior / iLen) : float2(0.0, -1.0);
+}
+
+half4 main(float2 fragCoord) {
+    float2 halfSize = uResolution * 0.5;
+    float2 p = fragCoord - halfSize;
+    float dist = sdRoundedBox(p, halfSize, uRadius);
+    float edgeDepth = max(-dist, 0.0);
+    float edgeDp = edgeDepth / max(uDensity, 1.0);
+
+    float t = clamp(edgeDepth / max(uBevelWidth, 1.0), 0.0, 1.0);
+    float calm = smoothstep(0.0, 1.0, t);
+    float invCalm = clamp(1.0 - calm, 0.0, 1.0);
+    float bevelCurve = invCalm * sqrt(invCalm);
+
+    float2 n = sdNormal(p, halfSize, uRadius);
+    float2 lightDir = normalize(float2(-0.32, -0.95));
+    float specTop = max(dot(n, lightDir), 0.0);
+    float specBottom = max(dot(n, -lightDir), 0.0);
+
+    float rimSharp = exp(-edgeDp * 1.55);
+    float rimSoft = exp(-edgeDp * 0.42) * invCalm;
+    float causticDist = (edgeDp - 2.4) / 2.0;
+    float innerCaustic = exp(-(causticDist * causticDist)) * invCalm;
+
+    float2 uv = fragCoord / max(uResolution, float2(1.0));
+    float diag = uv.x * 0.48 + uv.y * 0.88;
+    float sheenTop = 1.0 - smoothstep(0.0, 0.40, diag);
+    float sheenBottom = smoothstep(0.72, 1.0, diag);
+
+    // Dark mode: translucent smoked obsidian optical panel (legible, never heavy opaque black)
+    float3 darkBase = float3(0.068, 0.076, 0.094);
+    float darkRimBoost = rimSharp * (0.17 + 0.36 * specTop + 0.11 * specBottom)
+                       + rimSoft * (0.040 + 0.070 * specTop)
+                       + innerCaustic * (0.025 + 0.038 * specTop);
+    float darkInnerShadow = rimSoft * specBottom * 0.08;
+    float3 darkPrism = float3(0.014, 0.003, -0.012) * rimSharp * (specTop - specBottom * 0.5);
+    float3 darkRgb = clamp(
+        darkBase + float3(sheenTop * 0.048 + sheenBottom * 0.018 + darkRimBoost - darkInnerShadow) + darkPrism,
+        0.0,
+        1.0
+    );
+    float darkFinalA = clamp(0.76 + bevelCurve * 0.10 + darkRimBoost * 0.32, 0.0, 0.90);
+
+    // Light mode: crisp frosted alabaster panel with hairline border contrast
+    float3 lightBase = float3(0.968, 0.968, 0.962);
+    float lightOuterEdge = exp(-edgeDp * 2.05) * (0.15 + 0.08 * specBottom);
+    float lightTopArc = rimSharp * specTop * 0.36 + rimSoft * specTop * 0.12;
+    float3 lightPrism = float3(-0.010, 0.003, 0.012) * rimSharp * (specTop - specBottom * 0.5);
+    float3 lightRgb = clamp(
+        lightBase + float3(sheenTop * 0.09 + lightTopArc * 0.28 - lightOuterEdge) + lightPrism,
+        0.0,
+        1.0
+    );
+    float lightFinalA = clamp(0.86 + bevelCurve * 0.07 + lightOuterEdge * 0.35 + lightTopArc * 0.18, 0.0, 0.95);
+
+    float3 finalRgb = mix(lightRgb, darkRgb, uIsDark);
+    float finalAlpha = mix(lightFinalA, darkFinalA, uIsDark);
+
+    return half4(half3(finalRgb * finalAlpha), half(finalAlpha));
+}
+"""
+
+/**
+ * Direction in which a [ShreyFrostedEdgeStrip] feathers its real GPU Gaussian blur to `0.0` alpha.
+ */
+enum class ShreyFrostFadeDirection {
+    /** Full frost at the top edge, smoothly fading downward to transparent over the clear video. */
+    TOP_TO_BOTTOM,
+
+    /** Full frost at the bottom edge, smoothly fading upward to transparent over the clear video. */
+    BOTTOM_TO_TOP
+}
+
+/**
+ * Reusable localized Gaussian-blurred frosted edge strip sampling [LocalShreyGlassBackdrop].
+ *
+ * - **Tier 1 (API 33+, HW, live backdrop):** Chained `RenderEffect.createBlurEffect` + AGSL
+ *   [EDGE_FROSTED_FADE_AGSL] that blurs ONLY this localized edge strip and feathers smoothly
+ *   to `0.0` alpha so the center video remains 100% clear and at full brightness.
+ * - **Tier 2 (API 31–32, HW, live backdrop):** `RenderEffect.createBlurEffect` inside an offscreen
+ *   layer masked with `BlendMode.DstIn` vertical alpha feather.
+ * - **Tier 3 (fallback when live backdrop is unavailable, e.g. HDR `SurfaceView` or API < 31):**
+ *   Restrained edge-only translucent gradient (never darkens or blurs the center).
+ */
+@Composable
+fun ShreyFrostedEdgeStrip(
+    direction: ShreyFrostFadeDirection,
+    modifier: Modifier = Modifier,
+    blurRadius: Dp = 8.dp,
+    fadeZoneFraction: Float = 0.56f,
+    tintAlpha: Float = 0.28f
+) {
+    val reducedMotion = LocalReducedMotion.current
+    val density = LocalDensity.current
+    val view = LocalView.current
+    val backdropState = LocalShreyGlassBackdrop.current
+
+    val isHardwareAccelerated = view.isHardwareAccelerated
+    val apiLevel = Build.VERSION.SDK_INT
+
+    val useLiveBlur = backdropState != null &&
+        isHardwareAccelerated &&
+        !reducedMotion &&
+        apiLevel >= Build.VERSION_CODES.S
+    val useAgslFeather = useLiveBlur && apiLevel >= Build.VERSION_CODES.TIRAMISU
+
+    var stripSizePx by remember { mutableStateOf(IntSize.Zero) }
+    val originHolder = remember { SurfaceOriginHolder() }
+    val blurRadiusPx = remember(blurRadius, density) {
+        with(density) { blurRadius.toPx().coerceAtLeast(1f) }
+    }
+
+    val edgeShader = remember(useAgslFeather) {
+        if (useAgslFeather && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            compileRuntimeShaderSafely(EDGE_FROSTED_FADE_AGSL)
+        } else {
+            null
+        }
+    }
+
+    val agslRenderEffect: RenderEffect? = remember(
+        useAgslFeather,
+        edgeShader,
+        stripSizePx,
+        blurRadiusPx,
+        direction,
+        fadeZoneFraction,
+        tintAlpha
+    ) {
+        if (!useAgslFeather || edgeShader == null || stripSizePx.width <= 2 || stripSizePx.height <= 2) {
+            null
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            buildEdgeFrostedRenderEffect(
+                shader = edgeShader,
+                widthPx = stripSizePx.width.toFloat(),
+                heightPx = stripSizePx.height.toFloat(),
+                blurRadiusPx = blurRadiusPx,
+                fadeZoneFraction = fadeZoneFraction,
+                tintAlpha = tintAlpha,
+                fromBottom = direction == ShreyFrostFadeDirection.BOTTOM_TO_TOP
+            )
+        } else {
+            null
+        }
+    }
+
+    val blurOnlyRenderEffect: RenderEffect? = remember(useLiveBlur, agslRenderEffect, blurRadiusPx) {
+        if (!useLiveBlur || agslRenderEffect != null) {
+            null
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            buildBlurOnlyRenderEffect(blurRadiusPx)
+        } else {
+            null
+        }
+    }
+
+    val trackedModifier = modifier
+        .onSizeChanged { newSize ->
+            if (stripSizePx != newSize) {
+                stripSizePx = newSize
+            }
+        }
+        .onGloballyPositioned { coords ->
+            val pos = coords.positionInRoot()
+            if (originHolder.x != pos.x || originHolder.y != pos.y) {
+                originHolder.x = pos.x
+                originHolder.y = pos.y
+                backdropState?.notifyBackdropUpdated()
+            }
+        }
+
+    when {
+        useAgslFeather && backdropState != null && agslRenderEffect != null -> {
+            Box(
+                modifier = trackedModifier
+                    .graphicsLayer {
+                        clip = true
+                        renderEffect = agslRenderEffect
+                    }
+                    .shreyGlassBackdropSlice(
+                        state = backdropState,
+                        originHolder = originHolder,
+                        isDark = true
+                    )
+            )
+        }
+
+        useLiveBlur && backdropState != null && blurOnlyRenderEffect != null -> {
+            val fromBottom = direction == ShreyFrostFadeDirection.BOTTOM_TO_TOP
+            Box(
+                modifier = trackedModifier
+                    .graphicsLayer {
+                        compositingStrategy = CompositingStrategy.Offscreen
+                    }
+                    .drawWithCache {
+                        val maskStops = if (fromBottom) {
+                            arrayOf(
+                                0.00f to Color.Transparent,
+                                0.34f to Color.Black.copy(alpha = 0.24f),
+                                0.64f to Color.Black.copy(alpha = 0.72f),
+                                1.00f to Color.Black
+                            )
+                        } else {
+                            arrayOf(
+                                0.00f to Color.Black,
+                                0.36f to Color.Black.copy(alpha = 0.72f),
+                                0.66f to Color.Black.copy(alpha = 0.24f),
+                                1.00f to Color.Transparent
+                            )
+                        }
+                        val maskBrush = Brush.verticalGradient(colorStops = maskStops)
+                        val veilColor = Color(0xFF0C0F16).copy(alpha = tintAlpha)
+                        onDrawWithContent {
+                            drawContent()
+                            drawRect(color = veilColor)
+                            drawRect(brush = maskBrush, blendMode = BlendMode.DstIn)
+                        }
+                    }
+            ) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .graphicsLayer {
+                            clip = true
+                            renderEffect = blurOnlyRenderEffect
+                        }
+                        .shreyGlassBackdropSlice(
+                            state = backdropState,
+                            originHolder = originHolder,
+                            isDark = true
+                        )
+                )
+            }
+        }
+
+        else -> {
+            // Tier 3 fallback when live backdrop blur is unavailable (e.g. HDR SurfaceView / API < 31)
+            val fromBottom = direction == ShreyFrostFadeDirection.BOTTOM_TO_TOP
+            Box(
+                modifier = trackedModifier.drawWithCache {
+                    val stops = if (fromBottom) {
+                        arrayOf(
+                            0.00f to Color.Transparent,
+                            0.30f to Color(0x120D1017),
+                            0.66f to Color(0x320C0F16),
+                            1.00f to Color(0x520B0E14)
+                        )
+                    } else {
+                        arrayOf(
+                            0.00f to Color(0x460D1017),
+                            0.44f to Color(0x2A0D1017),
+                            0.74f to Color(0x0E0D1017),
+                            1.00f to Color.Transparent
+                        )
+                    }
+                    val brush = Brush.verticalGradient(colorStops = stops)
+                    onDrawBehind {
+                        drawRect(brush = brush)
+                    }
+                }
+            )
+        }
+    }
+}
+
+@RequiresApi(Build.VERSION_CODES.TIRAMISU)
+private fun buildEdgeFrostedRenderEffect(
+    shader: RuntimeShader,
+    widthPx: Float,
+    heightPx: Float,
+    blurRadiusPx: Float,
+    fadeZoneFraction: Float,
+    tintAlpha: Float,
+    fromBottom: Boolean
+): RenderEffect? {
+    return runCatching {
+        val safeBlur = blurRadiusPx.coerceAtLeast(1f)
+        val safeFade = (heightPx * fadeZoneFraction.coerceIn(0.20f, 0.85f)).coerceAtLeast(4f)
+        shader.setFloatUniform("uResolution", widthPx, heightPx)
+        shader.setFloatUniform("uFadeHeight", safeFade)
+        shader.setFloatUniform("uTintAlpha", tintAlpha.coerceIn(0.05f, 0.70f))
+        shader.setFloatUniform("uFromBottom", if (fromBottom) 1f else 0f)
+
+        val blurEffect = AndroidRenderEffect.createBlurEffect(
+            safeBlur,
+            safeBlur,
+            AndroidShader.TileMode.CLAMP
+        )
+        val fadeEffect = AndroidRenderEffect.createRuntimeShaderEffect(shader, "content")
+        AndroidRenderEffect.createChainEffect(fadeEffect, blurEffect).asComposeRenderEffect()
+    }.getOrNull()
+}
+
+private const val EDGE_FROSTED_FADE_AGSL = """
+uniform shader content;
+uniform float2 uResolution;
+uniform float uFadeHeight;
+uniform float uTintAlpha;
+uniform float uFromBottom;
+
+half4 main(float2 fragCoord) {
+    float h = max(uResolution.y, 1.0);
+    // Distance from the transparent inner edge that borders the clear video
+    float distFromClearEdge = mix(max(h - fragCoord.y, 0.0), max(fragCoord.y, 0.0), uFromBottom);
+    float u = clamp(distFromClearEdge / max(uFadeHeight, 1.0), 0.0, 1.0);
+    float s = u * u * (3.0 - 2.0 * u);
+    float mask = s * sqrt(s);
+
+    if (mask <= 0.001) {
+        return half4(0.0);
+    }
+
+    float2 safeCoord = clamp(fragCoord, float2(0.5), max(uResolution - float2(0.5), float2(0.5)));
+    half4 blurred = content.eval(safeCoord);
+
+    float3 tintRgb = float3(0.052, 0.058, 0.072);
+    float outerWeight = mix(1.0 - clamp(fragCoord.y / h, 0.0, 1.0), clamp(fragCoord.y / h, 0.0, 1.0), uFromBottom);
+    float blendTint = uTintAlpha * (0.65 + 0.35 * outerWeight);
+    float3 frostedRgb = clamp(mix(float3(blurred.rgb), tintRgb, blendTint), 0.0, 1.0);
+
+    return half4(half3(frostedRgb * mask), half(mask));
+}
+"""
+
+
 

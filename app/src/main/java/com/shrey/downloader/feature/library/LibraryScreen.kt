@@ -40,7 +40,6 @@ import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -69,6 +68,7 @@ import coil.compose.AsyncImage
 import com.shrey.downloader.core.design.ShreyCardTone
 import com.shrey.downloader.core.design.ShreyEmptyState
 import com.shrey.downloader.core.design.ShreyFrostedHeaderLayout
+import com.shrey.downloader.core.design.ShreyGlassDropdownMenu
 import com.shrey.downloader.core.design.ShreyGlassFilterBar
 import com.shrey.downloader.core.design.ShreyIconButton
 import com.shrey.downloader.core.design.ShreySecondaryButton
@@ -78,10 +78,12 @@ import com.shrey.downloader.core.design.ShreyThemeTokens
 import com.shrey.downloader.core.design.rememberSizedImageRequest
 import com.shrey.downloader.core.storage.PendingSystemDeleteRequest
 import com.shrey.downloader.core.utilities.Formatters
+import com.shrey.downloader.core.video.toVideoQueueItem
 import com.shrey.downloader.domain.model.DownloadItem
 import com.shrey.downloader.domain.model.DownloadMode
 import com.shrey.downloader.domain.model.LibraryFilter
 import com.shrey.downloader.feature.player.AudioPlayerViewModel
+import com.shrey.downloader.feature.video.ShreyVideoPlayerActivity
 import com.shrey.downloader.navigation.LocalShreyBottomBarPadding
 import com.shrey.downloader.navigation.rememberShreyBottomScrollClearance
 
@@ -162,8 +164,23 @@ fun LibraryScreen(
                 if (!audioPlayerViewModel.playAudioDownload(item, accessibleAudioQueue)) {
                     openExternally(item)
                 }
+            } else if (item.isVideoMedia) {
+                val targetVideo = item.toVideoQueueItem()
+                if (targetVideo != null) {
+                    val accessibleVideos = state.entries
+                        .filter { it.isAccessible && it.item.isVideoMedia }
+                        .mapNotNull { it.item.toVideoQueueItem() }
+                        .ifEmpty { listOf(targetVideo) }
+                    val startIndex = accessibleVideos.indexOfFirst { it.id == targetVideo.id }
+                        .coerceAtLeast(0)
+                    if (!ShreyVideoPlayerActivity.launch(context, accessibleVideos, startIndex)) {
+                        openExternally(item)
+                    }
+                } else {
+                    openExternally(item)
+                }
             } else {
-                // Video and image items strictly preserve Android system/external player behavior
+                // Image and non-AV items preserve Android system/external viewer behavior
                 openExternally(item)
             }
         },
@@ -643,21 +660,20 @@ private fun LibraryItemCard(
                         modifier = Modifier.testTag("library_menu_${item.id}")
                     )
 
-                    DropdownMenu(
+                    ShreyGlassDropdownMenu(
                         expanded = menuExpanded,
-                        onDismissRequest = { menuExpanded = false },
-                        containerColor = palette.surfaceElevated
+                        onDismissRequest = { menuExpanded = false }
                     ) {
                         DropdownMenuItem(
                             text = {
                                 Text(
-                                    text = if (item.isAudioMedia) "Play" else "Open",
+                                    text = if (item.isAudioMedia || item.isVideoMedia) "Play" else "Open",
                                     color = palette.textPrimary
                                 )
                             },
                             leadingIcon = {
                                 Icon(
-                                    imageVector = if (item.isAudioMedia) {
+                                    imageVector = if (item.isAudioMedia || item.isVideoMedia) {
                                         Icons.Outlined.PlayArrow
                                     } else {
                                         Icons.AutoMirrored.Outlined.OpenInNew
@@ -709,7 +725,7 @@ private fun LibraryItemCard(
                                 modifier = Modifier.testTag("library_add_queue_${item.id}")
                             )
                         }
-                        if (item.isAudioMedia && onOpenExternally != null) {
+                        if ((item.isAudioMedia || item.isVideoMedia) && onOpenExternally != null) {
                             DropdownMenuItem(
                                 text = { Text("Open Externally", color = palette.textPrimary) },
                                 leadingIcon = {

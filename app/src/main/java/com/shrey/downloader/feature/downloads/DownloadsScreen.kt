@@ -31,11 +31,11 @@ import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Movie
+import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -47,6 +47,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -63,6 +64,7 @@ import com.shrey.downloader.core.design.ShreyCardTone
 import com.shrey.downloader.core.design.ShreyElevation
 import com.shrey.downloader.core.design.ShreyEmptyState
 import com.shrey.downloader.core.design.ShreyFrostedHeaderLayout
+import com.shrey.downloader.core.design.ShreyGlassDropdownMenu
 import com.shrey.downloader.core.design.ShreyIconButton
 import com.shrey.downloader.core.design.ShreyProgressBar
 import com.shrey.downloader.core.design.ShreySecondaryButton
@@ -73,12 +75,19 @@ import com.shrey.downloader.core.design.ShreyThemeTokens
 import com.shrey.downloader.core.design.rememberSizedImageRequest
 import com.shrey.downloader.core.storage.PendingSystemDeleteRequest
 import com.shrey.downloader.core.utilities.Formatters
+import com.shrey.downloader.core.video.isVideoBatchItem
+import com.shrey.downloader.core.video.toVideoQueueItem
 import com.shrey.downloader.domain.model.BatchItem
+import com.shrey.downloader.domain.model.BatchItemStatus
 import com.shrey.downloader.domain.model.DownloadItem
 import com.shrey.downloader.domain.model.DownloadStage
 import com.shrey.downloader.feature.player.AudioPlayerViewModel
+import com.shrey.downloader.feature.video.ShreyVideoPlayerActivity
 import com.shrey.downloader.navigation.LocalShreyBottomBarPadding
 import com.shrey.downloader.navigation.rememberShreyBottomScrollClearance
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 @Composable
@@ -130,6 +139,21 @@ fun DownloadsScreen(
         viewModel.consumeFeedbackMessage()
     }
 
+    val coroutineScope = rememberCoroutineScope()
+
+    val openDownloadExternally: (DownloadItem) -> Unit = { item ->
+        val uri = item.destinationUri
+        if (uri.isNullOrBlank()) {
+            Toast.makeText(context, "File is no longer available", Toast.LENGTH_SHORT).show()
+        } else {
+            runCatching {
+                context.startActivity(viewModel.storagePublisher.buildOpenIntent(uri, item.mimeType))
+            }.onFailure {
+                Toast.makeText(context, "No installed app can open this file", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
     DownloadsScreenContent(
         state = state,
         onCancel = viewModel::cancelDownload,
@@ -147,20 +171,37 @@ fun DownloadsScreen(
             } else if (item.isAudioMedia && audioPlayerViewModel != null) {
                 val audioContext = state.completed.filter { it.isAudioMedia }
                 if (!audioPlayerViewModel.playAudioDownload(item, audioContext)) {
-                    runCatching {
-                        context.startActivity(viewModel.storagePublisher.buildOpenIntent(uri, item.mimeType))
-                    }.onFailure {
-                        Toast.makeText(context, "No installed app can open this file", Toast.LENGTH_SHORT).show()
+                    openDownloadExternally(item)
+                }
+            } else if (item.isVideoMedia) {
+                val targetVideo = item.toVideoQueueItem()
+                if (targetVideo != null) {
+                    val candidates = state.completed.filter { it.isVideoMedia }
+                    coroutineScope.launch {
+                        val accessibleQueue = withContext(Dispatchers.IO) {
+                            candidates.filter { candidate ->
+                                viewModel.storagePublisher.isUriAccessible(candidate.destinationUri)
+                            }.mapNotNull { it.toVideoQueueItem() }
+                        }.ifEmpty { listOf(targetVideo) }
+                        val finalQueue = if (accessibleQueue.any { it.id == targetVideo.id }) {
+                            accessibleQueue
+                        } else {
+                            listOf(targetVideo) + accessibleQueue
+                        }
+                        val startIndex = finalQueue.indexOfFirst { it.id == targetVideo.id }
+                            .coerceAtLeast(0)
+                        if (!ShreyVideoPlayerActivity.launch(context, finalQueue, startIndex)) {
+                            openDownloadExternally(item)
+                        }
                     }
+                } else {
+                    openDownloadExternally(item)
                 }
             } else {
-                runCatching {
-                    context.startActivity(viewModel.storagePublisher.buildOpenIntent(uri, item.mimeType))
-                }.onFailure {
-                    Toast.makeText(context, "No installed app can open this file", Toast.LENGTH_SHORT).show()
-                }
+                openDownloadExternally(item)
             }
         },
+        onOpenFileExternally = openDownloadExternally,
         onShareFile = { item ->
             val uri = item.destinationUri
             if (!uri.isNullOrBlank()) {
@@ -191,6 +232,42 @@ fun DownloadsScreen(
                 audioPlayerViewModel?.playAudioBatchItem(item) == true
             ) {
                 Unit
+            } else if (item.isVideoBatchItem()) {
+                val targetVideo = item.toVideoQueueItem()
+                if (targetVideo != null) {
+                    val siblingBatchItems = state.batches
+                        .firstOrNull { it.batch.batchId == item.batchId }
+                        ?.items
+                        ?.filter { it.status == BatchItemStatus.COMPLETED && it.isVideoBatchItem() }
+                        .orEmpty()
+                    coroutineScope.launch {
+                        val accessibleQueue = withContext(Dispatchers.IO) {
+                            siblingBatchItems.filter { candidate ->
+                                viewModel.storagePublisher.isUriAccessible(candidate.destinationUri)
+                            }.mapNotNull { it.toVideoQueueItem() }
+                        }.ifEmpty { listOf(targetVideo) }
+                        val finalQueue = if (accessibleQueue.any { it.id == targetVideo.id }) {
+                            accessibleQueue
+                        } else {
+                            listOf(targetVideo) + accessibleQueue
+                        }
+                        val startIndex = finalQueue.indexOfFirst { it.id == targetVideo.id }
+                            .coerceAtLeast(0)
+                        if (!ShreyVideoPlayerActivity.launch(context, finalQueue, startIndex)) {
+                            runCatching {
+                                context.startActivity(viewModel.storagePublisher.buildOpenIntent(uri, item.mimeType))
+                            }.onFailure {
+                                Toast.makeText(context, "No installed app can open this file", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                } else {
+                    runCatching {
+                        context.startActivity(viewModel.storagePublisher.buildOpenIntent(uri, item.mimeType))
+                    }.onFailure {
+                        Toast.makeText(context, "No installed app can open this file", Toast.LENGTH_SHORT).show()
+                    }
+                }
             } else {
                 runCatching {
                     context.startActivity(viewModel.storagePublisher.buildOpenIntent(uri, item.mimeType))
@@ -237,7 +314,8 @@ fun DownloadsScreenContent(
     onRetryBatchItem: (String, String) -> Unit = { _, _ -> },
     onOpenBatchItem: (BatchItem) -> Unit = {},
     onShareBatchItem: (BatchItem) -> Unit = {},
-    onClearHistory: () -> Unit = {}
+    onClearHistory: () -> Unit = {},
+    onOpenFileExternally: ((DownloadItem) -> Unit)? = null
 ) {
     val palette = ShreyThemeTokens.palette
     val listState = rememberLazyListState()
@@ -418,6 +496,7 @@ fun DownloadsScreenContent(
                         CompletedDownloadCard(
                             item = item,
                             onOpen = { onOpenFile(item) },
+                            onOpenExternally = onOpenFileExternally?.let { cb -> { cb(item) } },
                             onShare = { onShareFile(item) },
                             onRemoveHistory = { onRemoveHistory(item.id) },
                             onRequestDeleteFile = { confirmDeleteItem = item }
@@ -623,7 +702,8 @@ private fun CompletedDownloadCard(
     onOpen: () -> Unit,
     onShare: () -> Unit,
     onRemoveHistory: () -> Unit,
-    onRequestDeleteFile: () -> Unit
+    onRequestDeleteFile: () -> Unit,
+    onOpenExternally: (() -> Unit)? = null
 ) {
     val palette = ShreyThemeTokens.palette
     var menuExpanded by remember { mutableStateOf(false) }
@@ -697,16 +777,24 @@ private fun CompletedDownloadCard(
                     modifier = Modifier.testTag("download_menu_${item.id}")
                 )
 
-                DropdownMenu(
+                ShreyGlassDropdownMenu(
                     expanded = menuExpanded,
-                    onDismissRequest = { menuExpanded = false },
-                    containerColor = palette.surfaceElevated
+                    onDismissRequest = { menuExpanded = false }
                 ) {
                     DropdownMenuItem(
-                        text = { Text("Open", color = palette.textPrimary) },
+                        text = {
+                            Text(
+                                text = if (item.isAudioMedia || item.isVideoMedia) "Play" else "Open",
+                                color = palette.textPrimary
+                            )
+                        },
                         leadingIcon = {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                                imageVector = if (item.isAudioMedia || item.isVideoMedia) {
+                                    Icons.Outlined.PlayArrow
+                                } else {
+                                    Icons.AutoMirrored.Outlined.OpenInNew
+                                },
                                 contentDescription = null,
                                 tint = palette.textPrimary,
                                 modifier = Modifier.size(18.dp)
@@ -718,6 +806,24 @@ private fun CompletedDownloadCard(
                         },
                         modifier = Modifier.testTag("download_open_${item.id}")
                     )
+                    if ((item.isAudioMedia || item.isVideoMedia) && onOpenExternally != null) {
+                        DropdownMenuItem(
+                            text = { Text("Open Externally", color = palette.textPrimary) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                                    contentDescription = null,
+                                    tint = palette.textSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            onClick = {
+                                menuExpanded = false
+                                onOpenExternally()
+                            },
+                            modifier = Modifier.testTag("download_open_external_${item.id}")
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text("Remove from History", color = palette.textPrimary) },
                         leadingIcon = {

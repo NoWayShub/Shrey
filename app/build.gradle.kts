@@ -22,8 +22,8 @@ android {
     applicationId = "com.shrey.downloader"
     minSdk = 29
     targetSdk = 36
-    versionCode = 7
-    versionName = "1.0.1"
+    versionCode = 8
+    versionName = "1.0.2"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

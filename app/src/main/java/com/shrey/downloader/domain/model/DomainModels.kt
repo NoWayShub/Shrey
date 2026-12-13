@@ -310,6 +310,11 @@ data class DownloadItem(
         get() = mode == DownloadMode.AUDIO_ONLY ||
             mimeType?.startsWith("audio/", ignoreCase = true) == true
 
+    val isVideoMedia: Boolean
+        get() = mode == DownloadMode.VIDEO_AUDIO ||
+            mode == DownloadMode.VIDEO_ONLY ||
+            mimeType?.startsWith("video/", ignoreCase = true) == true
+
     val hasOfflineLyrics: Boolean
         get() = !subtitleUri.isNullOrBlank()
 }
@@ -551,7 +556,8 @@ data class ShreySettings(
     val customDestinationLabel: String? = null,
     val allowMobileData: Boolean = true,
     val hapticsEnabled: Boolean = true,
-    val notificationsEnabled: Boolean = true
+    val notificationsEnabled: Boolean = true,
+    val notificationPermissionPrompted: Boolean = false
 ) {
     val wifiOnlyDownloads: Boolean
         get() = !allowMobileData

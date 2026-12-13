@@ -41,6 +41,14 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name="com.shrey.downloader.feature.video.ShreyVideoPlayerActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:screenOrientation="sensorLandscape"
+            android:theme="@style/Theme.Shrey.VideoPlayer" />
+
         <service
             android:name="com.shrey.downloader.core.service.ShreyDownloadService"
             android:exported="false"

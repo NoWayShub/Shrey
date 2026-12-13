@@ -1,11 +1,19 @@
 package com.shrey.downloader.feature.settings
 
 import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
@@ -44,9 +52,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -56,6 +66,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.documentfile.provider.DocumentFile
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.BuildConfig
 import com.shrey.downloader.core.design.LocalReducedMotion
@@ -123,10 +136,57 @@ fun SettingsScreen(
         }
     }
 
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var hasOsNotificationPermission by remember {
+        mutableStateOf(hasPostNotificationsPermission(context))
+    }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasOsNotificationPermission = hasPostNotificationsPermission(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val openAppNotificationSettings: () -> Unit = remember(context) {
+        {
+            val notificationIntent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            }
+            val fallbackIntent = Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", context.packageName, null)
+            )
+            runCatching {
+                context.startActivity(notificationIntent)
+            }.onFailure {
+                runCatching { context.startActivity(fallbackIntent) }.onFailure {
+                    Toast.makeText(context, "Unable to open notification settings", Toast.LENGTH_SHORT).show()
+                }
+            }
+            Unit
+        }
+    }
+
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
+        hasOsNotificationPermission = granted || hasPostNotificationsPermission(context)
         viewModel.setNotificationsEnabled(granted)
+        if (!granted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val activity = context.findHostActivity()
+            val canShowSystemDialog = activity != null &&
+                ActivityCompat.shouldShowRequestPermissionRationale(
+                    activity,
+                    Manifest.permission.POST_NOTIFICATIONS
+                )
+            if (!canShowSystemDialog) {
+                openAppNotificationSettings()
+            }
+        }
     }
 
     SettingsScreenContent(
@@ -144,11 +204,18 @@ fun SettingsScreen(
         onHapticsChanged = viewModel::setHapticsEnabled,
         onNotificationsChanged = { enable ->
             if (enable && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                if (hasPostNotificationsPermission(context)) {
+                    hasOsNotificationPermission = true
+                    viewModel.setNotificationsEnabled(true)
+                } else {
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
             } else {
                 viewModel.setNotificationsEnabled(enable)
             }
         },
+        notificationPermissionMissing = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasOsNotificationPermission,
+        onOpenNotificationSettings = openAppNotificationSettings,
         onRetryEngine = viewModel::retryEngineInit,
         onCheckUpdatesNow = viewModel::checkForUpdatesNow,
         onDownloadAppApk = viewModel::downloadAndVerifyAppUpdate,
@@ -209,7 +276,9 @@ fun SettingsScreenContent(
     @Suppress("UNUSED_PARAMETER") onAutoInstallEngineChanged: (Boolean) -> Unit = {},
     onNotifyOnUpdatesChanged: (Boolean) -> Unit = {},
     onUpdateChannelSelected: (UpdateChannel) -> Unit = {},
-    initialSection: SettingsSection = SettingsSection.DOWNLOADS
+    initialSection: SettingsSection = SettingsSection.DOWNLOADS,
+    notificationPermissionMissing: Boolean = false,
+    onOpenNotificationSettings: () -> Unit = {}
 ) {
     val palette = ShreyThemeTokens.palette
     val reducedMotion = LocalReducedMotion.current
@@ -298,7 +367,9 @@ fun SettingsScreenContent(
                     bottomScrollClearance = bottomScrollClearance,
                     onThemeSelected = onThemeSelected,
                     onNotificationsChanged = onNotificationsChanged,
-                    onHapticsChanged = onHapticsChanged
+                    onHapticsChanged = onHapticsChanged,
+                    notificationPermissionMissing = notificationPermissionMissing,
+                    onOpenNotificationSettings = onOpenNotificationSettings
                 )
 
                 SettingsSection.UPDATES -> UpdatesSettingsSection(
@@ -488,7 +559,9 @@ private fun ExperienceSettingsSection(
     bottomScrollClearance: Dp,
     onThemeSelected: (ThemeMode) -> Unit,
     onNotificationsChanged: (Boolean) -> Unit,
-    onHapticsChanged: (Boolean) -> Unit
+    onHapticsChanged: (Boolean) -> Unit,
+    notificationPermissionMissing: Boolean = false,
+    onOpenNotificationSettings: () -> Unit = {}
 ) {
     val palette = ShreyThemeTokens.palette
     LazyColumn(
@@ -531,11 +604,28 @@ private fun ExperienceSettingsSection(
                 ShreySettingsToggleRow(
                     icon = Icons.Outlined.Notifications,
                     title = "Download notifications",
-                    subtitle = "Show progress and completion alerts",
-                    checked = settings.notificationsEnabled,
+                    subtitle = if (notificationPermissionMissing) {
+                        "Permission disabled in Android settings"
+                    } else {
+                        "Show progress and completion alerts"
+                    },
+                    checked = settings.notificationsEnabled && !notificationPermissionMissing,
                     onCheckedChange = onNotificationsChanged,
                     testTag = "toggle_notifications"
                 )
+                if (notificationPermissionMissing) {
+                    HorizontalDivider(
+                        color = palette.divider,
+                        modifier = Modifier.padding(horizontal = 16.dp)
+                    )
+                    ShreySettingsRow(
+                        icon = Icons.Outlined.Notifications,
+                        title = "Android notification settings",
+                        subtitle = "Enable alerts for download progress and completion",
+                        onClick = onOpenNotificationSettings,
+                        modifier = Modifier.testTag("open_android_notification_settings")
+                    )
+                }
                 HorizontalDivider(
                     color = palette.divider,
                     modifier = Modifier.padding(horizontal = 16.dp)
@@ -551,6 +641,23 @@ private fun ExperienceSettingsSection(
             }
         }
     }
+}
+
+private fun hasPostNotificationsPermission(context: Context): Boolean {
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED
+    } else {
+        true
+    }
+}
+
+private tailrec fun Context.findHostActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findHostActivity()
+    else -> null
 }
 
 @Composable

@@ -1,11 +1,15 @@
 package com.shrey.downloader.navigation
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -35,9 +39,17 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.VideoLibrary
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -46,6 +58,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -55,12 +68,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.compose.NavHost
@@ -69,12 +84,16 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.shrey.downloader.core.design.LocalReducedMotion
 import com.shrey.downloader.core.design.LocalShreyGlassBackdrop
+import com.shrey.downloader.core.design.LocalShreyGlassOverlayHost
+import com.shrey.downloader.core.design.ShreyBackdropCaptureMode
 import com.shrey.downloader.core.design.ShreyBottomBarDefaults
+import com.shrey.downloader.core.design.ShreyGlassOverlayHost
 import com.shrey.downloader.core.design.ShreyMotion
 import com.shrey.downloader.core.design.ShreyNavDestination
 import com.shrey.downloader.core.design.ShreyNavigationDock
 import com.shrey.downloader.core.design.ShreyThemeTokens
 import com.shrey.downloader.core.design.rememberShreyGlassBackdropState
+import com.shrey.downloader.core.design.rememberShreyGlassOverlayHostState
 import com.shrey.downloader.core.design.rememberShreyHaptics
 import com.shrey.downloader.core.design.shreyGlassBackdropSource
 import com.shrey.downloader.core.design.shreyStudioCanvas
@@ -94,6 +113,7 @@ import com.shrey.downloader.feature.player.NowPlayingSheet
 import com.shrey.downloader.feature.player.ShreyMiniPlayerBar
 import com.shrey.downloader.feature.settings.SettingsScreen
 import com.shrey.downloader.feature.settings.SettingsViewModel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
@@ -328,8 +348,51 @@ fun ShreyAppRoot(
 
     val palette = ShreyThemeTokens.palette
     val haptics = rememberShreyHaptics()
+    val context = LocalContext.current
+    val loadedSettings by settingsViewModel.loadedSettings.collectAsStateWithLifecycle()
     val useGlassDock = ShreyPerfDebugConfig.glassDockEnabled
     val glassBackdropState = rememberShreyGlassBackdropState(enabled = useGlassDock)
+    val glassOverlayHostState = rememberShreyGlassOverlayHostState()
+    val isGlassOverlayBackdropNeeded = glassOverlayHostState.isBackdropNeeded
+
+    LaunchedEffect(currentPage, isNowPlayingExpanded) {
+        if (glassOverlayHostState.isOverlayVisible) {
+            glassOverlayHostState.dismissActive()
+        }
+    }
+
+    // First-launch Android 13+ (API 33+) notification permission prompt (once per fresh install,
+    // only after initial UI settles and never over active playback or another modal overlay).
+    var showFirstLaunchNotificationDialog by remember { mutableStateOf(false) }
+    val firstLaunchNotificationLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        settingsViewModel.setNotificationsEnabled(granted)
+    }
+
+    val canShowFirstLaunchPrompt = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        loadedSettings != null &&
+        loadedSettings?.notificationPermissionPrompted == false &&
+        isTopLevelRoute &&
+        !isInMediaDetail &&
+        !hasActiveAudioTrack &&
+        !isNowPlayingExpanded &&
+        !isGlassOverlayBackdropNeeded &&
+        !isKeyboardVisible
+
+    LaunchedEffect(canShowFirstLaunchPrompt) {
+        if (!canShowFirstLaunchPrompt) return@LaunchedEffect
+        val alreadyGranted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED
+        if (alreadyGranted) {
+            settingsViewModel.markNotificationPermissionPrompted()
+            return@LaunchedEffect
+        }
+        delay(550L)
+        showFirstLaunchNotificationDialog = true
+    }
 
     // Single unified expand/minimize driver (0f = minimized mini-player, 1f = full-screen player)
     val playerExpandProgress = remember { Animatable(0f) }
@@ -382,7 +445,10 @@ fun ShreyAppRoot(
                 }
             }
     ) {
-        CompositionLocalProvider(LocalShreyGlassBackdrop provides glassBackdropState) {
+        CompositionLocalProvider(
+            LocalShreyGlassBackdrop provides glassBackdropState,
+            LocalShreyGlassOverlayHost provides glassOverlayHostState
+        ) {
             Scaffold(
                 modifier = Modifier
                     .fillMaxSize()
@@ -488,7 +554,9 @@ fun ShreyAppRoot(
                             .shreyGlassBackdropSource(
                                 state = glassBackdropState,
                                 active = useGlassDock && showBottomBar && !(hasActiveAudioTrack && isPlayerFullyOpaque),
-                                stripHeightPx = dockStripHeightPx
+                                stripHeightPx = dockStripHeightPx,
+                                captureMode = ShreyBackdropCaptureMode.BOTTOM_STRIP,
+                                overlayActive = isGlassOverlayBackdropNeeded
                             )
                             .shreyStudioCanvas(palette)
                             .imePadding()
@@ -589,6 +657,13 @@ fun ShreyAppRoot(
                     }
                 }
             }
+
+            // Same-window glass dropdown host: renders Library & Downloads 3-dot menus in the
+            // same Window/HardwareRenderer as glassBackdropState for real GPU blur & refraction.
+            ShreyGlassOverlayHost(
+                state = glassOverlayHostState,
+                modifier = Modifier.fillMaxSize()
+            )
         }
 
         val shouldMountPlayer = audioPlayerViewModel != null &&
@@ -667,6 +742,65 @@ fun ShreyAppRoot(
                     }
                 )
             }
+        }
+
+        if (showFirstLaunchNotificationDialog && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            AlertDialog(
+                onDismissRequest = {
+                    showFirstLaunchNotificationDialog = false
+                    settingsViewModel.markNotificationPermissionPrompted()
+                },
+                icon = {
+                    Icon(
+                        imageVector = Icons.Outlined.Notifications,
+                        contentDescription = null,
+                        tint = palette.textPrimary
+                    )
+                },
+                title = {
+                    Text(
+                        text = "Allow download notifications?",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = palette.textPrimary
+                    )
+                },
+                text = {
+                    Text(
+                        text = "Shrey uses notifications to show download progress and let you know when files finish. Downloads still work normally if you skip.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.textSecondary
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            showFirstLaunchNotificationDialog = false
+                            settingsViewModel.markNotificationPermissionPrompted()
+                            firstLaunchNotificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = palette.primaryAction,
+                            contentColor = palette.primaryActionContent
+                        ),
+                        modifier = Modifier.testTag("first_launch_notif_allow")
+                    ) {
+                        Text("Allow")
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = {
+                            showFirstLaunchNotificationDialog = false
+                            settingsViewModel.markNotificationPermissionPrompted()
+                        },
+                        modifier = Modifier.testTag("first_launch_notif_skip")
+                    ) {
+                        Text("Not now", color = palette.textSecondary)
+                    }
+                },
+                containerColor = palette.surfaceElevated,
+                shape = RoundedCornerShape(24.dp)
+            )
         }
     }
 }

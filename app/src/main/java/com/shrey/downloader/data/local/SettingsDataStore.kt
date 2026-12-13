@@ -45,6 +45,7 @@ class SettingsDataStore(private val context: Context) {
         val ALLOW_MOBILE_DATA = booleanPreferencesKey("allow_mobile_data")
         val HAPTICS_ENABLED = booleanPreferencesKey("haptics_enabled")
         val NOTIFICATIONS_ENABLED = booleanPreferencesKey("notifications_enabled")
+        val NOTIFICATION_PERMISSION_PROMPTED = booleanPreferencesKey("notification_permission_prompted")
     }
 
     private val _loadedSettings = MutableStateFlow<ShreySettings?>(null)
@@ -123,7 +124,8 @@ class SettingsDataStore(private val context: Context) {
         customDestinationLabel = prefs[Keys.CUSTOM_DESTINATION_LABEL],
         allowMobileData = prefs[Keys.ALLOW_MOBILE_DATA] ?: true,
         hapticsEnabled = prefs[Keys.HAPTICS_ENABLED] ?: true,
-        notificationsEnabled = prefs[Keys.NOTIFICATIONS_ENABLED] ?: true
+        notificationsEnabled = prefs[Keys.NOTIFICATIONS_ENABLED] ?: true,
+        notificationPermissionPrompted = prefs[Keys.NOTIFICATION_PERMISSION_PROMPTED] ?: false
     )
 
     suspend fun setThemeMode(mode: ThemeMode) {
@@ -168,5 +170,9 @@ class SettingsDataStore(private val context: Context) {
 
     suspend fun setNotificationsEnabled(enabled: Boolean) {
         context.shreyPreferencesDataStore.edit { it[Keys.NOTIFICATIONS_ENABLED] = enabled }
+    }
+
+    suspend fun setNotificationPermissionPrompted(prompted: Boolean) {
+        context.shreyPreferencesDataStore.edit { it[Keys.NOTIFICATION_PERMISSION_PROMPTED] = prompted }
     }
 }

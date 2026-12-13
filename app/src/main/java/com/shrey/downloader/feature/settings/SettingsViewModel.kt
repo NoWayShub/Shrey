@@ -84,6 +84,10 @@ class SettingsViewModel(
         viewModelScope.launch { settingsDataStore.setNotificationsEnabled(enabled) }
     }
 
+    fun markNotificationPermissionPrompted() {
+        viewModelScope.launch { settingsDataStore.setNotificationPermissionPrompted(true) }
+    }
+
     fun retryEngineInit() {
         viewModelScope.launch { engineCoordinator.retryInitialization() }
     }
