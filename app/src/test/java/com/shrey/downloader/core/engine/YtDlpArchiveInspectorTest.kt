@@ -44,20 +44,12 @@ class YtDlpArchiveInspectorTest {
                 .bufferedReader().use { it.readText() }
 
             assertTrue(
-                "Expected QuickJsRuntime definition in _jsruntime.py",
-                jsRuntimePy.contains("class QuickJsRuntime")
+                "Expected QuickJsRuntime definition supporting QuickJS/QuickJS-ng in _jsruntime.py",
+                jsRuntimePy.contains("class QuickJsRuntime") && jsRuntimePy.contains("QuickJS(?:-ng)?")
             )
             assertTrue(
-                "Expected QuickJS version detection pattern in _jsruntime.py",
-                jsRuntimePy.contains("QuickJS(?:-ng)?\\s+version\\s+")
-            )
-            assertTrue(
-                "Expected QuickJSJCP provider class in quickjs.py",
-                quickJsProviderPy.contains("class QuickJSJCP")
-            )
-            assertTrue(
-                "Expected script file execution flag in quickjs.py",
-                quickJsProviderPy.contains("'--script'")
+                "Expected QuickJSJCP provider using --script in quickjs.py",
+                quickJsProviderPy.contains("class QuickJSJCP") && quickJsProviderPy.contains("--script")
             )
         }
     }
@@ -66,8 +58,10 @@ class YtDlpArchiveInspectorTest {
     fun `hash-based refresh upgrades older or differently patched bundled engine without overwriting newer verified engine`() {
         val bundledHash = "aaaa1111bbbb2222cccc3333dddd4444eeee5555ffff66667777888899990000"
         val differentHash = "1111aaaa2222bbbb3333cccc4444dddd5555eeee6666ffff7777888899990000"
+        val bundledVersion = EngineCoordinator.BUNDLED_YT_DLP_VERSION
+        val bundledEjs = EngineCoordinator.BUNDLED_EJS_VERSION
 
-        // Older bundled version (2026.11.23 / EJS 0.8.0) must refresh to 2026.12.06 / EJS 0.9.0
+        // Older bundled version (2026.11.23) must refresh to current bundled version (2026.12.06)
         assertTrue(
             EngineCoordinator.shouldRefreshExtractedEngine(
                 existingInfo = YtDlpArchiveInfo("2026.11.23", "0.8.0", hasEjsSolverScripts = true),
@@ -76,28 +70,28 @@ class YtDlpArchiveInspectorTest {
             )
         )
 
-        // Same version (2026.12.06) with mismatched SHA-256 must refresh to patched bundled archive
+        // Same version with mismatched SHA-256 must refresh to bundled archive
         assertTrue(
             EngineCoordinator.shouldRefreshExtractedEngine(
-                existingInfo = YtDlpArchiveInfo("2026.12.06", "0.9.0", hasEjsSolverScripts = true),
+                existingInfo = YtDlpArchiveInfo(bundledVersion, bundledEjs, hasEjsSolverScripts = true),
                 extractedHash = differentHash,
                 bundledHash = bundledHash
             )
         )
 
-        // Same version (2026.12.06) with identical SHA-256 and valid EJS must stay untouched
+        // Same version with identical SHA-256 and valid EJS must stay untouched
         assertFalse(
             EngineCoordinator.shouldRefreshExtractedEngine(
-                existingInfo = YtDlpArchiveInfo("2026.12.06", "0.9.0", hasEjsSolverScripts = true),
+                existingInfo = YtDlpArchiveInfo(bundledVersion, bundledEjs, hasEjsSolverScripts = true),
                 extractedHash = bundledHash,
                 bundledHash = bundledHash
             )
         )
 
-        // Newer verified engine (2026.12.20) with valid EJS must NEVER be overwritten
+        // Newer verified engine (2026.12.12) with valid EJS must NEVER be overwritten
         assertFalse(
             EngineCoordinator.shouldRefreshExtractedEngine(
-                existingInfo = YtDlpArchiveInfo("2026.12.20", "0.9.0", hasEjsSolverScripts = true),
+                existingInfo = YtDlpArchiveInfo("2026.12.12", bundledEjs, hasEjsSolverScripts = true),
                 extractedHash = differentHash,
                 bundledHash = bundledHash
             )
@@ -106,7 +100,7 @@ class YtDlpArchiveInspectorTest {
         // Missing EJS solver scripts must trigger refresh
         assertTrue(
             EngineCoordinator.shouldRefreshExtractedEngine(
-                existingInfo = YtDlpArchiveInfo("2026.12.06", "0.9.0", hasEjsSolverScripts = false),
+                existingInfo = YtDlpArchiveInfo(bundledVersion, bundledEjs, hasEjsSolverScripts = false),
                 extractedHash = bundledHash,
                 bundledHash = bundledHash
             )

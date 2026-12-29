@@ -76,3 +76,8 @@ Desktop.ini
 captures/
 .externalNativeBuild/
 .cxx/
+
+# AI Studio & temporary archive backups
+.aistudio/
+public/
+*.zip

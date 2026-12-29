@@ -133,12 +133,12 @@ class UpdateManagerAndWorkSchedulerTest {
             )
         )
         val ytDlpRelease = GitHubReleaseInfo(
-            tagName = "2026.12.20",
-            name = "yt-dlp 2026.12.20",
+            tagName = "2026.12.12",
+            name = "yt-dlp 2026.12.12",
             body = "Extractor fixes",
-            htmlUrl = "https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.20",
+            htmlUrl = "https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.12",
             isPrerelease = false,
-            publishedAt = "2026-12-20T00:00:00Z",
+            publishedAt = "2026-12-12T00:00:00Z",
             assets = emptyList()
         )
         val source = FakeReleaseMetadataSource(
@@ -155,7 +155,7 @@ class UpdateManagerAndWorkSchedulerTest {
         assertEquals("0.0.3", stableSnap.app.latestVersionName)
         assertTrue(stableSnap.app.updateAvailable)
         assertTrue(stableSnap.engine.updateAvailable)
-        assertEquals("2026.12.20", stableSnap.engine.availableVersion)
+        assertEquals("2026.12.12", stableSnap.engine.availableVersion)
         assertEquals(EngineCompatibilityStatus.UNSIGNED_UPSTREAM_ONLY, stableSnap.engine.compatibilityStatus)
         assertFalse(stableSnap.engine.canSafelyActivateAtRuntime)
         assertNotNull(stableSnap.lastCheckedAtMillis)
