@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#090b10">
+  <meta name="description" content="Shrey is an open-source Android media downloader powered by yt-dlp and FFmpeg. Download videos, playlists, audio, subtitles and thumbnails on your device.">
+  <title>Shrey — Download smarter</title>
+  <link rel="icon" href="https://raw.githubusercontent.com/NoWayShub/Shrey/main/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png">
+  <style>
+    :root{color-scheme:dark;--bg:#090b10;--panel:#11151d;--line:#252c38;--muted:#a4adbb;--text:#f5f7fb;--accent:#a6f36b;--accent2:#d8ffb8}
+    *{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;background:radial-gradient(ellipse at 50% -15%,#1b2a20 0,transparent 45%),var(--bg);color:var(--text);font:16px/1.6 Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
+    a{color:inherit;text-decoration:none}.wrap{width:min(1080px,calc(100% - 40px));margin:auto}.nav{height:78px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #ffffff12}.brand{display:flex;align-items:center;gap:12px;font-weight:800;letter-spacing:.12em}.brand img{width:38px;height:38px;border-radius:12px}.navlinks{display:flex;gap:25px;color:var(--muted);font-size:14px}.navlinks a:hover,.footer a:hover{color:var(--accent)}
+    .hero{padding:100px 0 88px;text-align:center}.eyebrow{display:inline-flex;align-items:center;gap:8px;border:1px solid #a6f36b44;background:#a6f36b0d;color:var(--accent2);padding:7px 13px;border-radius:99px;font-size:12px;font-weight:700;letter-spacing:.09em;text-transform:uppercase}.dot{width:7px;height:7px;border-radius:50%;background:var(--accent);box-shadow:0 0 12px var(--accent)}
+    h1{font-size:clamp(46px,8vw,82px);line-height:1.02;letter-spacing:-.065em;margin:25px 0 18px}h1 span{color:var(--accent)}.lead{max-width:650px;margin:0 auto;color:var(--muted);font-size:18px}.actions{display:flex;justify-content:center;gap:12px;flex-wrap:wrap;margin:32px 0 18px}.btn{display:inline-flex;align-items:center;justify-content:center;min-height:50px;padding:0 22px;border-radius:13px;font-weight:750;border:1px solid var(--line);transition:.2s}.btn.primary{background:var(--accent);color:#10170c;border-color:var(--accent)}.btn:hover{transform:translateY(-2px)}.btn.secondary{background:#ffffff08}.meta{font-size:13px;color:var(--muted)}
+    .section{padding:65px 0}.sectionhead{text-align:center;margin-bottom:32px}.sectionhead h2{font-size:clamp(28px,4vw,40px);letter-spacing:-.04em;margin:0 0 8px}.sectionhead p{margin:0;color:var(--muted)}.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}.card{background:linear-gradient(145deg,#151b24,#0f131a);border:1px solid var(--line);border-radius:18px;padding:23px}.icon{font-size:23px}.card h3{margin:12px 0 5px;font-size:17px}.card p{margin:0;color:var(--muted);font-size:14px}.download{background:linear-gradient(135deg,#17231a,#121820);border:1px solid #a6f36b40;border-radius:24px;padding:34px;display:flex;align-items:center;justify-content:space-between;gap:24px}.download h2{font-size:30px;line-height:1.15;margin:0 0 8px;letter-spacing:-.04em}.download p{margin:0;color:var(--muted);font-size:14px}.download .actions{margin:0;flex-shrink:0}.footer{border-top:1px solid var(--line);padding:28px 0 40px;color:var(--muted);font-size:13px}.footrow{display:flex;justify-content:space-between;gap:18px;flex-wrap:wrap}.footlinks{display:flex;gap:18px}
+    @media(max-width:700px){.nav{height:66px}.navlinks{gap:12px;font-size:12px}.hero{padding:72px 0 58px}.lead{font-size:16px}.grid{grid-template-columns:1fr}.section{padding:48px 0}.download{display:block;padding:25px}.download .actions{justify-content:flex-start;margin-top:20px}.download h2{font-size:26px}}
+  </style>
+</head>
+<body>
+  <header class="wrap nav">
+    <a class="brand" href="./"><img src="https://raw.githubusercontent.com/NoWayShub/Shrey/main/app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png" alt="Shrey app icon"> SHREY</a>
+    <nav class="navlinks" aria-label="Main navigation"><a href="#features">Features</a><a href="#download">Download</a><a href="https://github.com/NoWayShub/Shrey">GitHub ↗</a></nav>
+  </header>
+  <main>
+    <section class="hero wrap">
+      <div class="eyebrow"><span class="dot"></span> Open-source Android app</div>
+      <h1>Media downloads.<br><span>Your way.</span></h1>
+      <p class="lead">A powerful, local-first media downloader for Android. Save videos, playlists, audio, subtitles and thumbnails directly on your device.</p>
+      <div class="actions">
+        <a class="btn primary" id="hero-download" href="https://github.com/NoWayShub/Shrey/releases/latest">Download for Android ↗</a>
+        <a class="btn secondary" href="https://github.com/NoWayShub/Shrey">Explore source code</a>
+      </div>
+      <div class="meta" id="release-meta">Android 10+ · Latest stable release · Free and open source</div>
+    </section>
+    <section class="section wrap" id="features">
+      <div class="sectionhead"><h2>Everything in one place.</h2><p>Built for control, flexibility and offline access.</p></div>
+      <div class="grid">
+        <article class="card"><div class="icon">⇩</div><h3>Flexible downloads</h3><p>Choose video, audio, video-only or thumbnail downloads, with quality and format options.</p></article>
+        <article class="card"><div class="icon">▤</div><h3>Playlists and channels</h3><p>Discover and queue collections, playlists and channel uploads for batch downloads.</p></article>
+        <article class="card"><div class="icon">♫</div><h3>Built-in music player</h3><p>Play downloaded audio with background playback, queue controls and offline synced lyrics.</p></article>
+        <article class="card"><div class="icon">CC</div><h3>Subtitles</h3><p>Download manual or automatic subtitle tracks in supported formats.</p></article>
+        <article class="card"><div class="icon">◷</div><h3>Reliable download queue</h3><p>Persistent queue and background download handling help jobs survive app restarts.</p></article>
+        <article class="card"><div class="icon">⌁</div><h3>Local-first by design</h3><p>No Shrey account is required. Processing and saved media stay on your device.</p></article>
+      </div>
+    </section>
+    <section class="section wrap" id="download">
+      <div class="download">
+        <div><h2 id="download-title">Get Shrey for Android.</h2><p id="download-detail">Free download · Android 10 and above · Open source under GPL-3.0</p></div>
+        <div class="actions"><a class="btn primary" id="download-button" href="https://github.com/NoWayShub/Shrey/releases/latest">Get latest APK ↗</a><a class="btn secondary" href="https://github.com/NoWayShub/Shrey/releases">All releases</a></div>
+      </div>
+      <p class="meta" style="text-align:center;margin-top:15px">Install the APK manually. Android may ask you to allow installation from your browser.</p>
+    </section>
+  </main>
+  <footer class="footer"><div class="wrap footrow"><span>© <span id="year"></span> NoWayShub · Shrey is open source.</span><div class="footlinks"><a href="privacy.html">Privacy</a><a href="https://github.com/NoWayShub/Shrey/issues">Support</a><a href="https://github.com/NoWayShub/Shrey/blob/main/LICENSE">License</a></div></div></footer>
+  <script>
+    document.getElementById("year").textContent = new Date().getFullYear();
+    fetch("https://api.github.com/repos/NoWayShub/Shrey/releases/latest", {headers:{Accept:"application/vnd.github+json"}})
+      .then(r => { if(!r.ok) throw new Error("Release lookup failed"); return r.json(); })
+      .then(release => {
+        const apk = (release.assets || []).find(a => a.name.toLowerCase().endsWith(".apk"));
+        document.getElementById("release-meta").textContent = release.tag_name + " · Android 10+ · Free and open source";
+        document.getElementById("download-title").textContent = "Get Shrey " + release.tag_name + ".";
+        if (apk) {
+          document.getElementById("hero-download").href = apk.browser_download_url;
+          document.getElementById("download-button").href = apk.browser_download_url;
+          const size = (apk.size / (1024*1024)).toFixed(0) + " MiB";
+          document.getElementById("download-detail").textContent = "Latest APK · " + size + " · Android 10 and above · GPL-3.0";
+        }
+      }).catch(() => {});
+  </script>
+</body>
+</html>
