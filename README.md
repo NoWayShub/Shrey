@@ -15,7 +15,7 @@ Download videos, playlists, channels, audio tracks, subtitles, and thumbnails di
   <a href="LICENSE"><img src="https://img.shields.io/github/license/NoWayShub/Shrey" alt="License" /></a>
 </p>
 
-[Features](#features) | [Download](#download) | [Installation](#installation) | [Build](#build) | [FAQ](#faq) | [Contributing](#contributing) | [Website](https://shrey-blond.vercel.app/)
+[Features](#features) | [Download](#download) | [Installation](#installation) | [Build](#build) | [FAQ](#faq) | [Contributing](#contributing) | [Website](https://nowayshub.github.io/Shrey/)
 
 </div>
 
@@ -67,7 +67,7 @@ Shrey runs extraction, muxing, transcoding, and storage directly on the Android 
 
 Official signed APKs are distributed through GitHub Releases and linked from the official website:
 
-- **Official Website:** [https://shrey-blond.vercel.app/](https://shrey-blond.vercel.app/)
+- **Official Website:** [https://nowayshub.github.io/Shrey/](https://nowayshub.github.io/Shrey/)
 - **GitHub Releases:** [https://github.com/NoWayShub/Shrey/releases](https://github.com/NoWayShub/Shrey/releases)
 
 Verify downloaded APK checksums against the SHA-256 digest published in each release's notes before installing.
